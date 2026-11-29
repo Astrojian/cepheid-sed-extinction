@@ -41,8 +41,17 @@ The [fiducial fitter](fitting/fiducial.py) uses the [six-parameter model](fittin
    export OPENBLAS_NUM_THREADS=1
    ```
 
-2. Obtain the companion files `tables-and-inputs.zip` and `bosz_r500_G23_A550_R550_preconvolved_ND.h5`. These large data products are distributed separately from the software. Check their SHA-256 values against the data manifest.
-3. Unzip the tables archive in a separate directory. Copy the **contents of its `inputs/` directory** into the repository root, keeping the subdirectories intact. Place the G23 HDF5 file alongside `fit_example.py`.
+2. Both fitting commands use two companion files: **`fit-inputs.zip`** (six CSV files containing the photometry, period and distance inputs, zero points, and PC calibration) and **`bosz_r500_G23_A550_R550_preconvolved_ND.h5`** (the preconvolved model grid). Place both files alongside `fit_example.py`. From that directory, verify the downloads and extract the inputs:
+
+   ```sh
+   python -m zipfile -t fit-inputs.zip
+   shasum -a 256 fit-inputs.zip bosz_r500_G23_A550_R550_preconvolved_ND.h5
+   unzip fit-inputs.zip
+   ```
+
+   Expected SHA-256 values are `3c3a8796b39df8f99606acc2ce336de15c4d82b183acc22d6a7baa95d111ecbe` for the ZIP and `cdb382decbecd143b09d11a77e601679d1591347f044590a5211aae8743f8f44` for the HDF5 file. The ZIP extracts four tables at the repository root and two in `pc_calibration_variCepheidOnly_include2MASS_H/`.
+
+**To use the catalogue**, extract `catalog-and-supporting-data.zip` into a separate directory. Its `catalog/` folder contains the 2,410-star catalogue in CSV and FITS formats and a column guide. The archive also includes the selection flags, calibration tables, filter curves, fit summaries, and diagnostics. This archive is optional for both fitting commands.
 
 ## Licence
 
