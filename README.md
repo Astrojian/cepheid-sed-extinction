@@ -1,6 +1,6 @@
 # Mapping the Milky Way extinction curve with classical Cepheids
 
-We forward model photometric spectral energy distributions in $G_{\mathrm{BP}}$, $G$, $G_{\mathrm{RP}}$, $J$, $H$, $K_s$, and $W1$ using MARCS-based BOSZ spectra, the Gordon et al. (2023) extinction law, and the corresponding passband transmission curves. The Bayesian model simultaneously infers $T_{\mathrm{eff}}$, $\log g$, $[\mathrm{M/H}]$, $A_{550}$, $R_{550}$, and $\log(R/D)$. Period–color relations calibrated with Large Magellanic Cloud Cepheids alleviate the $T_{\mathrm{eff}}$–$A_{550}$ degeneracy, while period–flux-weighted gravity and Galactic metallicity gradient relations provide additional constraints.
+We forward model photometric spectral energy distributions in $G_{\mathrm{BP}}$, $G$, $G_{\mathrm{RP}}$, $J$, $H$, $K_s$, and $W1$ using MARCS-based BOSZ spectra, the Gordon et al. (2023) extinction law, and the corresponding passband transmission curves. The Bayesian model simultaneously infers $T_{\mathrm{eff}}$, $\log g$, $[\mathrm{M/H}]$, <i>A</i><sub>550</sub>, $R_{550}$, and $\log(R/D)$. Period–color relations calibrated with Large Magellanic Cloud Cepheids alleviate the $T_{\mathrm{eff}}$–<i>A</i><sub>550</sub> degeneracy, while period–flux-weighted gravity and Galactic metallicity gradient relations provide additional constraints.
 
 ## Run the fits
 
