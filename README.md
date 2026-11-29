@@ -1,6 +1,6 @@
 # Mapping the Milky Way extinction curve with classical Cepheids
 
-We fit the broadband spectral energy distributions of Galactic classical Cepheids using Markov chain Monte Carlo (MCMC). The model combines BOSZ stellar spectra, the G23 extinction law and a period–colour prior. For each star, we infer the effective temperature ($T_{\rm eff}$), surface gravity ($\log g$), metallicity ($[\mathrm{M/H}]$), monochromatic extinction at 550 nm ($A_{550}$), extinction-curve parameter ($R_{550}$) and logarithmic radius-to-distance ratio ($\log_{10}(R/D)$).
+We forward model photometric spectral energy distributions in $G_{\mathrm{BP}}$, $G$, $G_{\mathrm{RP}}$, $J$, $H$, $K_s$, and $W1$ using MARCS-based BOSZ spectra, the Gordon et al. (2023) extinction law, and the corresponding passband transmission curves. The Bayesian model simultaneously infers $T_{\mathrm{eff}}$, $\log g$, $[\mathrm{M/H}]$, $A_{550}$, $R_{550}$, and $\log(R/D)$. Period–color relations calibrated with Large Magellanic Cloud Cepheids alleviate the $T_{\mathrm{eff}}$–$A_{550}$ degeneracy, while period–flux-weighted gravity and Galactic metallicity gradient relations provide additional constraints.
 
 ## Run the fits
 
