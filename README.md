@@ -27,7 +27,7 @@ Run the commands in order. The first applies the paper's selection and runs the 
 python run_paper_fit_suite.py --mode smoke --workers 2
 ```
 
-The [fiducial fitter](fitting/fiducial.py) applies the [photometric likelihood](fitting/photometric_likelihood.py) and [stellar priors](fitting/stellar_priors.py). To inspect options for rebuilding the G23 cache, run `python -m fitting.g23_cache --help`.
+The [fiducial fitter](fitting/fiducial.py) uses the [six-parameter model](fitting/six_parameter_model.py) for both single-star and batch fits. Its log posterior combines the observed magnitudes, the [period–colour relation](fitting/period_colour_model.py) and [stellar priors](fitting/stellar_priors.py). To inspect options for rebuilding the G23 cache, run `python -m fitting.g23_cache --help`.
 
 ## One-time setup
 

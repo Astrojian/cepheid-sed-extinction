@@ -23,13 +23,24 @@ from tqdm import tqdm
 BASE_DIR = Path(__file__).resolve().parents[1]
 SCRIPT_DIR = BASE_DIR
 OUT_DIR = SCRIPT_DIR / "sed_pcprior_method2_distanceprior_emcee_direct"
-OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 import fitting.period_colour_model as mapbase
+from fitting import six_parameter_model as model6
+from fitting.g23_cache import PreconvolvedBOSZModel
 
 
-PARAM_NAMES = ["Teff", "logg", "MH", "Av", "Rv", "logD", "logR"]
-DERIVED_NAMES = ["D_kpc", "R_Rsun"]
+PARAM_NAMES = list(model6.PARAMETERS)
+DERIVED_NAMES = ["Av", "Rv", "R_over_D_Rsun_per_kpc"]
+ACTIVE_COMPUTE_BAND_EXTINCTION = False
+ACTIVE_SAVE_BAND_EXTINCTION_DRAWS = False
+ACTIVE_BAND_EXTINCTION_DRAWS = 512
+BAND_EXTINCTION_BATCH_SIZE = 512
+VERTEX_CACHE_SIZE = 128
+
+
+def open_model():
+    return PreconvolvedBOSZModel(mapbase.CACHE_FILE, vertex_cache_size=VERTEX_CACHE_SIZE)
+
 
 SELECTED_OUT = OUT_DIR / "MW_SED_PCprior_method2_distanceprior_emcee_direct_selected.csv"
 SUMMARY_OUT = OUT_DIR / "MW_SED_PCprior_method2_distanceprior_emcee_direct_summary.csv"
@@ -81,155 +92,124 @@ def _av_center(row) -> float:
     return 2.0
 
 
-def _direct_center(row, bounds) -> np.ndarray:
-    lower = bounds["lower"]
-    upper = bounds["upper"]
+def _direct_center(row, bounds):
+    from fitting import stellar_priors
 
-    teff = _teff_center_from_period(row)
-    logg = mapbase.logg_prior_mu(teff, row)
+    teff = float(np.clip(_teff_center_from_period(row), bounds["lower"][0], bounds["upper"][0]))
+    a550 = _av_center(row)
+    d = _finite(row.get("<d>", np.nan))
+    d = d if np.isfinite(d) and d > 0 else 5.0
+    q = np.log10(_radius_seed_from_period(row)) - np.log10(d)
+    logg = stellar_priors.logg_prior_mu_latest(teff, row)
     if not np.isfinite(logg):
         logg = 2.0
-
     mh = _finite(row.get("[Fe/H]", np.nan))
     if not np.isfinite(mh):
         mh = 0.0
-
-    d = _finite(row.get("<d>", np.nan))
-    if not np.isfinite(d) or d <= 0:
-        d = 5.0
-
-    center = np.array(
-        [
-            teff,
-            logg,
-            mh,
-            _av_center(row),
-            3.1,
-            np.log10(d),
-            np.log10(_radius_seed_from_period(row)),
-        ],
-        dtype=float,
-    )
-    return np.clip(center, lower + 1.0e-6, upper - 1.0e-6)
+    center = np.asarray([teff, logg, mh, a550, 3.1, q], dtype=float)
+    return np.clip(center, bounds["lower"] + 1.0e-6, bounds["upper"] - 1.0e-6)
 
 
-def _draw_one_prior_position(row, bounds, rng) -> np.ndarray:
-    """Draw one walker from broad priors around physical centers."""
-    lower = bounds["lower"]
-    upper = bounds["upper"]
+def draw_native(row, bounds, rng):
+    from fitting import stellar_priors
+    from fitting.photometric_likelihood import _mh_prior_mu_used
+
     center = _direct_center(row, bounds)
-
-    teff = rng.normal(center[0], 350.0)
-    teff = np.clip(teff, lower[0] + 1.0e-6, upper[0] - 1.0e-6)
-
-    logg_mu = mapbase.logg_prior_mu(teff, row)
+    teff = np.clip(rng.normal(center[0], 350.0), bounds["lower"][0] + 1e-6, bounds["upper"][0] - 1e-6)
+    logg_mu = stellar_priors.logg_prior_mu_latest(teff, row)
     if not np.isfinite(logg_mu):
         logg_mu = center[1]
-    logg = rng.normal(logg_mu, mapbase.LOGG_PRIOR_SIGMA)
-
-    mh_mu = _finite(row.get("[Fe/H]", np.nan))
-    if not np.isfinite(mh_mu):
-        mh_mu = center[2]
-    mh = rng.normal(mh_mu, mapbase.FEH_PRIOR_SIGMA)
-
-    av = rng.normal(center[3], 0.6)
-    rv = rng.normal(3.1, 0.35)
-
-    d_mu = _finite(row.get("<d>", np.nan))
-    d_sig = _finite(row.get("<d_error>", np.nan))
-    if np.isfinite(d_mu) and np.isfinite(d_sig) and d_mu > 0 and d_sig > 0:
-        d = rng.normal(d_mu, d_sig)
-        if (not np.isfinite(d)) or d <= 0:
-            d = d_mu
-    else:
-        d = 10.0 ** center[5]
-
-    log_radius = rng.uniform(np.log10(3.0), np.log10(600.0))
-
-    theta = np.array([teff, logg, mh, av, rv, np.log10(d), log_radius], dtype=float)
-    return np.clip(theta, lower + 1.0e-6, upper - 1.0e-6)
+    mh_mu = _mh_prior_mu_used(row)[0]
+    values = np.asarray([
+        teff,
+        rng.normal(logg_mu, stellar_priors.LOGGF_PRIOR_SIGMA),
+        rng.normal(mh_mu, stellar_priors.FE_GRAD_SIGMA),
+        rng.normal(center[3], 0.6),
+        rng.normal(center[4], 0.35),
+        rng.normal(center[5], 0.30),
+    ], dtype=float)
+    return np.clip(values, bounds["lower"] + 1.0e-6, bounds["upper"] - 1.0e-6)
 
 
 def initialize_walkers_direct(row, bounds, nwalkers, random_seed):
     rng = np.random.default_rng(random_seed)
-    ndim = len(PARAM_NAMES)
-    nwalkers = int(max(nwalkers, 2 * ndim + 2))
-    lower = bounds["lower"]
-    upper = bounds["upper"]
-
-    p0 = []
-    n_try = 0
-    while len(p0) < nwalkers and n_try < 10000:
-        n_try += 1
-        p = _draw_one_prior_position(row, bounds, rng)
-        if np.all(np.isfinite(p)) and np.all(p > lower) and np.all(p < upper):
-            p0.append(p)
-
-    if len(p0) < nwalkers:
-        center = _direct_center(row, bounds)
-        scale = np.array([50.0, 0.02, 0.02, 0.05, 0.03, 0.005, 0.02])
-        while len(p0) < nwalkers:
-            p = center + rng.normal(0.0, scale)
-            p = np.clip(p, lower + 1.0e-6, upper - 1.0e-6)
-            p0.append(p)
-
-    return np.asarray(p0, dtype=float)
+    nwalkers = int(max(nwalkers, 2 * len(PARAM_NAMES) + 2))
+    walkers = []
+    while len(walkers) < nwalkers:
+        p = draw_native(row, bounds, rng)
+        if np.all(np.isfinite(p)) and np.all(p > bounds["lower"]) and np.all(p < bounds["upper"]):
+            walkers.append(p)
+    return np.asarray(walkers, dtype=float)
 
 
-def log_probability(theta, row, model, zps, sed_bands, sed_obs, sed_err, pc_prior, pc_cov, bounds):
-    res = mapbase.residual(
-        theta,
-        row,
-        model,
-        zps,
-        sed_bands,
-        sed_obs,
-        sed_err,
-        pc_prior,
-        pc_cov,
-        bounds,
-    )
-    if np.any(~np.isfinite(res)) or np.any(np.abs(res) > 1.0e5):
-        return -np.inf
-    return -0.5 * float(np.sum(res * res))
-
-
-def run_emcee_direct(
-    row,
-    model,
-    zps,
-    sed_bands,
-    sed_obs,
-    sed_err,
-    pc_prior,
-    pc_cov,
-    bounds,
-    nwalkers,
-    nsteps,
-    burnin,
-    thin,
-    random_seed,
-    progress=False,
-):
+def run_emcee_direct(row, model, zps, sed_bands, sed_obs, sed_err, pc_prior, pc_cov, bounds,
+                     nwalkers, nsteps, burnin, thin, random_seed, progress=False):
     import emcee
 
-    p0 = initialize_walkers_direct(row, bounds, nwalkers, random_seed=random_seed)
-    ndim = len(PARAM_NAMES)
+    p0 = initialize_walkers_direct(row, bounds, nwalkers, random_seed)
     sampler = emcee.EnsembleSampler(
-        p0.shape[0],
-        ndim,
-        log_probability,
+        p0.shape[0], len(PARAM_NAMES), model6.log_probability,
         args=(row, model, zps, sed_bands, sed_obs, sed_err, pc_prior, pc_cov, bounds),
     )
     sampler.run_mcmc(p0, int(nsteps), progress=bool(progress))
-
     flat = sampler.get_chain(discard=int(burnin), thin=int(thin), flat=True)
     logp = sampler.get_log_prob(discard=int(burnin), thin=int(thin), flat=True)
     samples = pd.DataFrame(flat, columns=PARAM_NAMES)
-    samples["D_kpc"] = 10.0 ** samples["logD"]
-    samples["R_Rsun"] = 10.0 ** samples["logR"]
+    samples["Av"], samples["Rv"] = model6._native_to_av_rv(model, samples["A550"], samples["R550"])
+    samples["R_over_D_Rsun_per_kpc"] = 10.0 ** samples["logR_over_D"]
     samples["log_prob"] = logp
+    if ACTIVE_COMPUTE_BAND_EXTINCTION and ACTIVE_SAVE_BAND_EXTINCTION_DRAWS:
+        extinction = model.band_extinction_batch(samples, bands=model.bands, chunk_size=BAND_EXTINCTION_BATCH_SIZE)
+        for band_index, band in enumerate(model.bands):
+            samples[f"A_band_{band}"] = extinction[:, band_index]
     return sampler, samples
+
+
+def _quantiles(out, name, values, best_value):
+    p16, p50, p84 = np.nanpercentile(np.asarray(values, dtype=float), [16, 50, 84])
+    out[f"{name}_p16"] = float(p16)
+    out[f"{name}_p50"] = float(p50)
+    out[f"{name}_p84"] = float(p84)
+    out[f"{name}_err_minus"] = float(p50 - p16)
+    out[f"{name}_err_plus"] = float(p84 - p50)
+    out[f"{name}_map_sample"] = float(best_value)
+
+
+def add_band_extinction_summary(out, samples, model):
+    if not ACTIVE_COMPUTE_BAND_EXTINCTION:
+        out["band_extinction_computed"] = False
+        out["band_extinction_posterior_draws"] = 0
+        out["band_extinction_batch_size"] = 0
+        out["extinction_parameterization"] = "A550_R550"
+        out["scale_parameterization"] = "logRoverD_only"
+        out["uses_distance_prior"] = False
+        out["uses_distance_prior_for_source"] = False
+        return out
+    best_idx = int(np.nanargmax(samples["log_prob"].to_numpy(float)))
+    n_draw = min(ACTIVE_BAND_EXTINCTION_DRAWS, len(samples))
+    draw_indices = np.linspace(0, len(samples) - 1, n_draw, dtype=int)
+    saved_extinction_columns = [f"A_band_{band}" for band in model.bands]
+    if all(column in samples.columns for column in saved_extinction_columns):
+        extinction_draws = samples.iloc[draw_indices][saved_extinction_columns].to_numpy(dtype=float)
+        best_extinction = samples.iloc[best_idx][saved_extinction_columns].to_numpy(dtype=float)
+    else:
+        extinction_draws = model.band_extinction_batch(samples.iloc[draw_indices], bands=model.bands, chunk_size=BAND_EXTINCTION_BATCH_SIZE)
+        best_extinction = model.band_extinction_batch(samples.iloc[[best_idx]], bands=model.bands, chunk_size=BAND_EXTINCTION_BATCH_SIZE)[0]
+    for band_index, band in enumerate(model.bands):
+        _quantiles(
+            out,
+            f"A_band_{band}",
+            extinction_draws[:, band_index],
+            best_extinction[band_index],
+        )
+    out["extinction_parameterization"] = "A550_R550"
+    out["scale_parameterization"] = "logRoverD_only"
+    out["band_extinction_posterior_draws"] = int(n_draw)
+    out["band_extinction_batch_size"] = int(BAND_EXTINCTION_BATCH_SIZE)
+    out["band_extinction_computed"] = True
+    out["uses_distance_prior"] = False
+    out["uses_distance_prior_for_source"] = False
+    return out
 
 
 def summarize_samples(row, samples, sampler, sed_bands, pc_prior, nsteps, burnin, thin):
@@ -277,23 +257,20 @@ def summarize_samples(row, samples, sampler, sed_bands, pc_prior, nsteps, burnin
         out[f"{p}_map_sample"] = float(samples.iloc[best_idx][p])
 
     out["log_prob_max"] = float(samples.iloc[best_idx]["log_prob"])
-    if out["distance_prior_err_kpc"] > 0:
-        out["D_prior_pull"] = (out["D_kpc_p50"] - out["distance_prior_kpc"]) / out["distance_prior_err_kpc"]
-    else:
-        out["D_prior_pull"] = np.nan
+    out["D_prior_pull"] = np.nan
     return out
 
 
 def model_mags_from_summary(summary_row, model, zps, sed_bands):
     theta = np.array([summary_row[f"{p}_p50"] for p in PARAM_NAMES], dtype=float)
-    return mapbase.model_mags(theta, model, zps, sed_bands)
+    return model6.model_magnitudes(theta, model, zps, sed_bands)
 
 
 def make_corner_plot(samples, row, out_dir):
     import corner
 
-    plot_cols = ["Teff", "logg", "MH", "Av", "Rv", "D_kpc", "R_Rsun"]
-    labels = [r"$T_{\rm eff}$", r"$\log g$", r"$[M/H]$", r"$A_V$", r"$R_V$", r"$D$ kpc", r"$R/R_\odot$"]
+    plot_cols = PARAM_NAMES
+    labels = [r"$T_{\rm eff}$", r"$\log g$", r"$[M/H]$", r"$A_{550}$", r"$R_{550}$", r"$\log(R/D)$"]
     fig = corner.corner(
         samples[plot_cols],
         labels=labels,
@@ -505,6 +482,7 @@ def _fit_source_with_optional_clipping(
         summary_row = summarize_samples(
             row, samples, sampler, current_bands, pc_prior, nsteps, burnin, thin
         )
+        add_band_extinction_summary(summary_row, samples, model)
         pred = model_mags_from_summary(summary_row, model, zps, current_bands)
         normalized = (current_obs - pred) / current_err
         if np.any(~np.isfinite(normalized)):
@@ -643,9 +621,8 @@ def _init_direct_worker():
     global _WORKER_MODEL, _WORKER_ZPS, _WORKER_PC_COEFF, _WORKER_PC_COV_LONG, _WORKER_BOUNDS
     _WORKER_ZPS = mapbase.load_zps()
     _WORKER_PC_COEFF, _WORKER_PC_COV_LONG = mapbase.load_pc_tables()
-    PreconvolvedBOSZModel = mapbase.sedbase._import_model()
-    _WORKER_MODEL = PreconvolvedBOSZModel(cache_file=mapbase.sedbase.CACHE_FILE)
-    _WORKER_BOUNDS = mapbase.bounds_for_model(_WORKER_MODEL)
+    _WORKER_MODEL = open_model()
+    _WORKER_BOUNDS = model6.bounds_native(_WORKER_MODEL)
     atexit.register(_close_direct_worker_model)
 
 
@@ -729,7 +706,7 @@ def _fit_direct_worker(task):
         }
 
 
-def run_mw_sed_pcprior_method2_distanceprior_emcee_direct(
+def sample_selected_stars(
     n_stars=30,
     quality_mode="primary",
     nwalkers=32,
@@ -828,9 +805,8 @@ def run_mw_sed_pcprior_method2_distanceprior_emcee_direct(
     else:
         zps = mapbase.load_zps()
         pc_coeff, pc_cov_long = mapbase.load_pc_tables()
-        PreconvolvedBOSZModel = mapbase.sedbase._import_model()
-        model = PreconvolvedBOSZModel(cache_file=mapbase.sedbase.CACHE_FILE)
-        bounds = mapbase.bounds_for_model(model)
+        model = open_model()
+        bounds = model6.bounds_native(model)
         iterator = tqdm(selected.iterrows(), total=len(selected), desc="MW SED+PC direct emcee")
         try:
             for i, (_, row) in enumerate(iterator):

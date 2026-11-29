@@ -3,6 +3,8 @@ import argparse
 import json
 from pathlib import Path
 
+from fitting.six_parameter_model import model_magnitudes
+
 import emcee
 import numpy as np
 import run_paper_fit_suite as suite
@@ -22,11 +24,10 @@ def main():
     verified = []
 
     def check_reference(sampler, *args, **kwargs):
-        import fitting.period_colour_model as model_code
         row, model, zps, bands, *_ = sampler.log_prob_fn.args
         if list(bands) == ref["bands"]:
             lp = sampler.log_prob_fn(np.array(ref["draw"]))
-            mags = model_code.model_mags(np.array(ref["median"]), model, zps, bands)
+            mags = model_magnitudes(np.array(ref["median"]), model, zps, bands)
             expected = [ref["model_magnitudes"][b] for b in bands]
             np.testing.assert_allclose(lp, ref["draw_log_prob"], rtol=0, atol=1e-5)
             np.testing.assert_allclose(mags, expected, rtol=0, atol=1e-5)

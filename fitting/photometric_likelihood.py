@@ -17,6 +17,7 @@ import pandas as pd
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
 
 import fitting.photometric_errors as sfloor
+from fitting import six_parameter_model as model6
 
 
 DEFAULT_OUT_ROOT = SCRIPT_DIR / "outputs" / "sed_latest_source_dependent_floor_filtered"
@@ -38,17 +39,11 @@ EXTINCTION_LAW_ALIASES = {
 }
 
 ORIGINAL_BAND_VALUE = None
-ORIGINAL_BUILD_WORK_TABLE = None
-ORIGINAL_PRIOR_RESIDUALS = None
-ORIGINAL_SUMMARIZE_WITH_MISSING = None
-ORIGINAL_DRAW_ONE_PRIOR_POSITION = None
-ORIGINAL_INITIALIZE_WALKERS = None
 ACTIVE_FILTER_CONFIG = {}
 ACTIVE_USE_DISTANCE_PRIOR = True
 ACTIVE_PC_PRIOR_ENABLED = True
 ACTIVE_PC_PRIOR_SCALE = 1.0
 ACTIVE_PC_PRIOR_MODE = "1sigma"
-ACTIVE_EXTINCTION_PARAMETERIZATION = "legacy_Av_Rv"
 ACTIVE_BAND_EXTINCTION_DRAWS = 512
 ACTIVE_SAVE_BAND_EXTINCTION_DRAWS = False
 ACTIVE_COMPUTE_BAND_EXTINCTION = True
@@ -294,11 +289,6 @@ def _pc_prior_slug(pc_prior_mode="1sigma", pc_prior_scale=None) -> str:
     return f"pc{_slug_value(mode)}"
 
 
-def _patch_pc_prior_strength(latest_module, mapbase=None):
-    if mapbase is not None:
-        mapbase.pc_prior_residuals = latest_module.pc_prior_residuals_latest
-
-
 def _has_valid_distance(row) -> bool:
     d = _finite(row.get("<d>", np.nan))
     e = _finite(row.get("<d_error>", np.nan))
@@ -326,7 +316,6 @@ SCALE_PARAMETERIZATION_ALIASES = {
     "logr_over_d_only": "logRoverD_only",
     "roverd_only": "logRoverD_only",
 }
-ACTIVE_SCALE_PARAMETERIZATION = "logR_logD"
 
 
 def _normalize_scale_parameterization(scale_parameterization="logR_logD") -> str:
@@ -346,965 +335,6 @@ def _scale_parameterization_slug(scale_parameterization="logR_logD") -> str:
         "logRoverD_logR": "scaleLogRoverDLogR",
         "logRoverD_only": "scaleLogRoverDOnly",
     }[mode]
-
-
-def _scale_sample_names(old_names, mode: str):
-    old_names = list(old_names)
-    if mode == "logR_logD":
-        return old_names
-    core = [name for name in old_names if name not in {"logD", "logR"}]
-    if mode == "logRoverD_logD":
-        return core + ["logR_over_D", "logD"]
-    if mode == "logRoverD_logR":
-        return core + ["logR_over_D", "logR"]
-    raise ValueError(f"unsupported scale parameterization: {mode}")
-
-
-def _theta_dict(theta, names):
-    return {name: float(value) for name, value in zip(list(names), np.asarray(theta, dtype=float))}
-
-
-def _sample_theta_to_old(theta, sample_names, old_names, mode: str):
-    if mode == "logR_logD":
-        return np.asarray(theta, dtype=float)
-    d = _theta_dict(theta, sample_names)
-    if mode == "logRoverD_logD":
-        q = d["logR_over_D"]
-        logd = d["logD"]
-        d["logR"] = q + logd
-    elif mode == "logRoverD_logR":
-        q = d["logR_over_D"]
-        logr = d["logR"]
-        d["logD"] = logr - q
-    else:
-        raise ValueError(f"unsupported scale parameterization: {mode}")
-    return np.asarray([d[name] for name in old_names], dtype=float)
-
-
-def _old_theta_to_sample(theta_old, old_names, sample_names, mode: str):
-    if mode == "logR_logD":
-        return np.asarray(theta_old, dtype=float)
-    d = _theta_dict(theta_old, old_names)
-    d["logR_over_D"] = d["logR"] - d["logD"]
-    return np.asarray([d[name] for name in sample_names], dtype=float)
-
-
-def _augment_scale_columns(samples: pd.DataFrame) -> pd.DataFrame:
-    if "logR_over_D" not in samples.columns and {"logR", "logD"}.issubset(samples.columns):
-        samples["logR_over_D"] = samples["logR"] - samples["logD"]
-    if "logR" not in samples.columns and {"logR_over_D", "logD"}.issubset(samples.columns):
-        samples["logR"] = samples["logR_over_D"] + samples["logD"]
-    if "logD" not in samples.columns and {"logR_over_D", "logR"}.issubset(samples.columns):
-        samples["logD"] = samples["logR"] - samples["logR_over_D"]
-    if "logD" in samples.columns:
-        samples["D_kpc"] = 10.0 ** samples["logD"]
-    if "logR" in samples.columns:
-        samples["R_Rsun"] = 10.0 ** samples["logR"]
-    if "logR_over_D" in samples.columns:
-        samples["R_over_D_Rsun_per_kpc"] = 10.0 ** samples["logR_over_D"]
-    return samples
-
-
-def _sample_bounds_from_old_bounds(old_bounds, old_names, sample_names, mode: str):
-    if mode == "logR_logD":
-        return old_bounds
-    lower_old = np.asarray(old_bounds["lower"], dtype=float)
-    upper_old = np.asarray(old_bounds["upper"], dtype=float)
-    lower_by_name = {name: lower_old[i] for i, name in enumerate(old_names)}
-    upper_by_name = {name: upper_old[i] for i, name in enumerate(old_names)}
-    lower = []
-    upper = []
-    for name in sample_names:
-        if name == "logR_over_D":
-            lower.append(lower_by_name["logR"] - upper_by_name["logD"])
-            upper.append(upper_by_name["logR"] - lower_by_name["logD"])
-        else:
-            lower.append(lower_by_name[name])
-            upper.append(upper_by_name[name])
-    return {"lower": np.asarray(lower, dtype=float), "upper": np.asarray(upper, dtype=float)}
-
-
-def _patch_scale_parameterization(directbase, mapbase, latest_module, scale_parameterization="logR_logD"):
-    """Patch the direct-emcee scale parameters without changing old defaults.
-
-    Supported modes:
-      - logR_logD: original parameterization.
-      - logRoverD_logD: sample log(R/D) and logD; derive logR.
-      - logRoverD_logR: sample log(R/D) and logR; derive logD.
-
-    The MCMC still has only two independent scale parameters.  The third of
-    logR_over_D, logR, and logD is written as a derived sample/summary column.
-    """
-    global ACTIVE_SCALE_PARAMETERIZATION
-    mode = _normalize_scale_parameterization(scale_parameterization)
-    ACTIVE_SCALE_PARAMETERIZATION = mode
-    if mode == "logR_logD":
-        directbase.scale_parameterization = mode
-        return
-
-    old_param_names = list(directbase.PARAM_NAMES)
-    if "logD" not in old_param_names or "logR" not in old_param_names:
-        raise ValueError(f"Cannot apply {mode}: current PARAM_NAMES lacks logD/logR: {old_param_names}")
-    sample_param_names = _scale_sample_names(old_param_names, mode)
-    old_derived_names = list(getattr(directbase, "DERIVED_NAMES", []))
-    sample_derived_names = []
-    for name in ["logR_over_D", "logD", "logR", "D_kpc", "R_Rsun", "R_over_D_Rsun_per_kpc"]:
-        if name not in sample_param_names and name not in sample_derived_names:
-            sample_derived_names.append(name)
-    for name in old_derived_names:
-        if name not in sample_param_names and name not in sample_derived_names:
-            sample_derived_names.append(name)
-
-    old_bounds_for_model = mapbase.bounds_for_model
-    old_model_mags = mapbase.model_mags
-    old_pc_prior_residuals = mapbase.pc_prior_residuals
-    old_prior_residuals = mapbase.prior_residuals
-    old_direct_center = directbase._direct_center
-    old_draw_one = directbase._draw_one_prior_position
-
-    def to_old(theta_sample):
-        return _sample_theta_to_old(theta_sample, sample_param_names, old_param_names, mode)
-
-    def bounds_for_model_sample(model):
-        old = old_bounds_for_model(model)
-        _patch_scale_parameterization._last_model = model
-        _patch_scale_parameterization._last_old_bounds = old
-        return _sample_bounds_from_old_bounds(old, old_param_names, sample_param_names, mode)
-
-    def model_mags_sample(theta, model, zps, sed_bands):
-        return old_model_mags(to_old(theta), model, zps, sed_bands)
-
-    def pc_prior_residuals_sample(theta, model, zps, pc_prior, pc_cov):
-        return old_pc_prior_residuals(to_old(theta), model, zps, pc_prior, pc_cov)
-
-    def prior_residuals_sample(theta, row):
-        return old_prior_residuals(to_old(theta), row)
-
-    def residual_sample(theta, row, model, zps, sed_bands, sed_obs, sed_err, pc_prior, pc_cov, bounds):
-        theta = np.asarray(theta, dtype=float)
-        lower = np.asarray(bounds["lower"], dtype=float)
-        upper = np.asarray(bounds["upper"], dtype=float)
-        n_bad = len(sed_obs) + len(getattr(latest_module, "PC_COLOR_DEFS", [])) + 3
-        if np.any(~np.isfinite(theta)) or np.any(theta < lower) or np.any(theta > upper):
-            return np.full(n_bad, 1.0e6)
-        try:
-            old_theta = to_old(theta)
-            old_bounds = _patch_scale_parameterization._last_old_bounds
-            old_lower = np.asarray(old_bounds["lower"], dtype=float)
-            old_upper = np.asarray(old_bounds["upper"], dtype=float)
-            if np.any(old_theta < old_lower) or np.any(old_theta > old_upper):
-                return np.full(n_bad, 1.0e6)
-            sed_pred = old_model_mags(old_theta, model, zps, sed_bands)
-            sed_res = (np.asarray(sed_obs, dtype=float) - np.asarray(sed_pred, dtype=float)) / np.asarray(sed_err, dtype=float)
-            pc_res, _method = old_pc_prior_residuals(old_theta, model, zps, pc_prior, pc_cov)
-            prior_res = old_prior_residuals(old_theta, row)
-            return np.concatenate([sed_res, pc_res, prior_res])
-        except Exception:
-            return np.full(n_bad, 1.0e6)
-
-    def direct_center_sample(row, bounds):
-        old_bounds = _patch_scale_parameterization._last_old_bounds
-        old_center = old_direct_center(row, old_bounds)
-        center = _old_theta_to_sample(old_center, old_param_names, sample_param_names, mode)
-        lower = np.asarray(bounds["lower"], dtype=float)
-        upper = np.asarray(bounds["upper"], dtype=float)
-        return np.clip(center, lower + 1.0e-6, upper - 1.0e-6)
-
-    def draw_one_prior_position_sample(row, bounds, rng):
-        old_bounds = _patch_scale_parameterization._last_old_bounds
-        # The filtered missing-distance draw wrapper inspects directbase.PARAM_NAMES
-        # at call time. Temporarily restore the old names so its logD index refers
-        # to the old theta vector, not the sample-space vector.
-        saved_names = list(directbase.PARAM_NAMES)
-        directbase.PARAM_NAMES = list(old_param_names)
-        try:
-            old_p = old_draw_one(row, old_bounds, rng)
-        finally:
-            directbase.PARAM_NAMES = saved_names
-        p = _old_theta_to_sample(old_p, old_param_names, sample_param_names, mode)
-        lower = np.asarray(bounds["lower"], dtype=float)
-        upper = np.asarray(bounds["upper"], dtype=float)
-        return np.clip(p, lower + 1.0e-6, upper - 1.0e-6)
-
-    def initialize_walkers_direct_sample(row, bounds, nwalkers, random_seed):
-        rng = np.random.default_rng(random_seed)
-        ndim = len(sample_param_names)
-        nwalkers_eff = int(max(nwalkers, 2 * ndim + 2))
-        lower = np.asarray(bounds["lower"], dtype=float)
-        upper = np.asarray(bounds["upper"], dtype=float)
-        p0 = []
-        n_try = 0
-        while len(p0) < nwalkers_eff and n_try < 10000:
-            n_try += 1
-            p = directbase._draw_one_prior_position(row, bounds, rng)
-            if np.all(np.isfinite(p)) and np.all(p > lower) and np.all(p < upper):
-                old_p = to_old(p)
-                old_bounds = _patch_scale_parameterization._last_old_bounds
-                if np.all(old_p > old_bounds["lower"]) and np.all(old_p < old_bounds["upper"]):
-                    p0.append(p)
-        if len(p0) < nwalkers_eff:
-            center = np.asarray(directbase._direct_center(row, bounds), dtype=float)
-            scale = np.full(ndim, 0.03, dtype=float)
-            for name, value in {
-                "Teff": 50.0,
-                "logg": 0.02,
-                "MH": 0.02,
-                "Av": 0.05,
-                "Rv": 0.03,
-                "logD": 0.005,
-                "logR": 0.02,
-                "logR_over_D": 0.02,
-            }.items():
-                if name in sample_param_names:
-                    scale[sample_param_names.index(name)] = value
-            if (not _source_uses_distance_prior(row)) and "logD" in sample_param_names:
-                scale[sample_param_names.index("logD")] = 0.35
-            while len(p0) < nwalkers_eff:
-                p = center + rng.normal(0.0, scale)
-                p = np.clip(p, lower + 1.0e-6, upper - 1.0e-6)
-                old_p = to_old(p)
-                old_bounds = _patch_scale_parameterization._last_old_bounds
-                if np.all(old_p > old_bounds["lower"]) and np.all(old_p < old_bounds["upper"]):
-                    p0.append(p)
-        return np.asarray(p0, dtype=float)
-
-    def run_emcee_direct_sample(row, model, zps, sed_bands, sed_obs, sed_err, pc_prior, pc_cov, bounds, nwalkers, nsteps, burnin, thin, random_seed, progress=False):
-        import emcee
-
-        p0 = directbase.initialize_walkers_direct(row, bounds, nwalkers, random_seed=random_seed)
-        ndim = len(sample_param_names)
-        sampler = emcee.EnsembleSampler(
-            p0.shape[0],
-            ndim,
-            directbase.log_probability,
-            args=(row, model, zps, sed_bands, sed_obs, sed_err, pc_prior, pc_cov, bounds),
-        )
-        sampler.run_mcmc(p0, int(nsteps), progress=bool(progress))
-        flat = sampler.get_chain(discard=int(burnin), thin=int(thin), flat=True)
-        logp = sampler.get_log_prob(discard=int(burnin), thin=int(thin), flat=True)
-        samples = pd.DataFrame(flat, columns=sample_param_names)
-        samples = _augment_scale_columns(samples)
-        samples["log_prob"] = logp
-        return sampler, samples
-
-    def make_corner_plot_sample(samples, row, out_dir):
-        import matplotlib.pyplot as plt
-        import corner
-
-        cols = [c for c in ["Teff", "logg", "MH", "Av", "Rv", "logR_over_D", "logD", "logR"] if c in samples.columns]
-        labels = {
-            "Teff": r"$T_{\rm eff}$",
-            "logg": r"$\log g$",
-            "MH": r"$[M/H]$",
-            "Av": r"$A_V$",
-            "Rv": r"$R_V$",
-            "logR_over_D": r"$\log(R/D)$",
-            "logD": r"$\log D$",
-            "logR": r"$\log R$",
-        }
-        fig = corner.corner(
-            samples[cols],
-            labels=[labels[c] for c in cols],
-            quantiles=[0.16, 0.5, 0.84],
-            show_titles=True,
-            title_fmt=".3g",
-            title_kwargs={"fontsize": 9},
-        )
-        out = Path(out_dir) / f"{row['selection_tag']}_{directbase._safe_name(row.get('Name', 'source'))}_corner.png"
-        fig.savefig(out, dpi=180, bbox_inches="tight")
-        plt.close(fig)
-        return out
-
-    mapbase.bounds_for_model = bounds_for_model_sample
-    mapbase.model_mags = model_mags_sample
-    mapbase.pc_prior_residuals = pc_prior_residuals_sample
-    mapbase.prior_residuals = prior_residuals_sample
-    mapbase.residual = residual_sample
-    directbase.PARAM_NAMES = list(sample_param_names)
-    directbase.DERIVED_NAMES = list(sample_derived_names)
-    directbase.scale_parameterization = mode
-    directbase._scale_old_param_names = list(old_param_names)
-    directbase._direct_center = direct_center_sample
-    directbase._draw_one_prior_position = draw_one_prior_position_sample
-    directbase.initialize_walkers_direct = initialize_walkers_direct_sample
-    directbase.run_emcee_direct = run_emcee_direct_sample
-    directbase.make_corner_plot = make_corner_plot_sample
-
-
-_patch_scale_parameterization._last_model = None
-_patch_scale_parameterization._last_old_bounds = None
-
-
-def _patch_native_a550_r550_logroverd_only(
-    directbase,
-    mapbase,
-    latest_module,
-    *,
-    extinction_parameterization="A550_R550",
-    fix_logg_mh=False,
-    fixed_logg=2.0,
-    fixed_mh=0.0,
-    band_extinction_draws=512,
-    band_extinction_batch_size=512,
-    compute_band_extinction_posterior=True,
-    save_band_extinction_draws=False,
-    native_vertex_cache_size=128,
-):
-    """Install a native-cache likelihood sampled in A550/R550 or Av/Rv."""
-    from collections import OrderedDict
-    from fitting.g23_cache import PreconvolvedBOSZModel, _evaluate_law
-    from scipy.interpolate import PchipInterpolator
-
-    global ACTIVE_EXTINCTION_PARAMETERIZATION
-    global ACTIVE_BAND_EXTINCTION_DRAWS, ACTIVE_SAVE_BAND_EXTINCTION_DRAWS
-    global ACTIVE_COMPUTE_BAND_EXTINCTION
-    extinction_parameterization = _normalize_extinction_parameterization(
-        extinction_parameterization
-    )
-    if extinction_parameterization not in NATIVE_EXTINCTION_PARAMETERIZATIONS:
-        raise ValueError(
-            "native-cache likelihood requires A550_R550 or Av_Rv parameterization"
-        )
-    sample_in_av_rv = extinction_parameterization == "Av_Rv"
-    ACTIVE_EXTINCTION_PARAMETERIZATION = extinction_parameterization
-    ACTIVE_BAND_EXTINCTION_DRAWS = int(band_extinction_draws)
-    ACTIVE_SAVE_BAND_EXTINCTION_DRAWS = bool(save_band_extinction_draws)
-    ACTIVE_COMPUTE_BAND_EXTINCTION = bool(compute_band_extinction_posterior)
-    band_extinction_batch_size = int(band_extinction_batch_size)
-    native_vertex_cache_size = int(native_vertex_cache_size)
-    if ACTIVE_BAND_EXTINCTION_DRAWS <= 0:
-        raise ValueError("band_extinction_draws must be positive")
-    if band_extinction_batch_size <= 0:
-        raise ValueError("band_extinction_batch_size must be positive")
-    if native_vertex_cache_size <= 0:
-        raise ValueError("native_vertex_cache_size must be positive")
-
-    fix_logg_mh = bool(fix_logg_mh)
-    fixed_logg = float(fixed_logg)
-    fixed_mh = float(fixed_mh)
-    if fix_logg_mh and (not np.isfinite(fixed_logg) or not np.isfinite(fixed_mh)):
-        raise ValueError("fixed_logg and fixed_mh must be finite when fix_logg_mh=True")
-
-    extinction_names = ["Av", "Rv"] if sample_in_av_rv else ["A550", "R550"]
-    sample_names = (
-        ["Teff", *extinction_names, "logR_over_D"]
-        if fix_logg_mh
-        else ["Teff", "logg", "MH", *extinction_names, "logR_over_D"]
-    )
-    old_pc_residuals = mapbase.pc_prior_residuals
-    old_prior_residuals = mapbase.prior_residuals
-    old_log_probability = directbase.log_probability
-    previous_summarize = directbase.summarize_samples
-    old_param_names = ["Teff", "logg", "MH", "Av", "Rv", "logD", "logR"]
-    old_derived_names = ["D_kpc", "R_Rsun"]
-
-    mapbase.sedbase._import_model = lambda: PreconvolvedBOSZModel
-
-    def _full_theta(theta):
-        values = np.asarray(theta, dtype=float)
-        if fix_logg_mh:
-            teff, amount, shape, q = values
-            return np.asarray(
-                [teff, fixed_logg, fixed_mh, amount, shape, q], dtype=float
-            )
-        return values
-
-    def _native_mapping_arrays(model):
-        if hasattr(model, "_avrv_native_mapping"):
-            return model._avrv_native_mapping
-        native_rv = np.asarray(model.h5["native_shape_for_r550"][:], dtype=float)
-        r550 = np.asarray(model.r550_grid, dtype=float)
-        order = np.argsort(native_rv)
-        native_rv = native_rv[order]
-        r550 = r550[order]
-        extinction_law = model.h5.attrs.get("extinction_law", "G23")
-        if isinstance(extinction_law, bytes):
-            extinction_law = extinction_law.decode("utf-8")
-        k550 = np.asarray(
-            [
-                float(np.asarray(_evaluate_law(str(extinction_law), float(rv), [0.550])).reshape(-1)[0])
-                for rv in native_rv
-            ],
-            dtype=float,
-        )
-        r550_of_rv = PchipInterpolator(native_rv, r550, extrapolate=False)
-        k550_of_rv = PchipInterpolator(native_rv, k550, extrapolate=False)
-        r550_order = np.argsort(r550)
-        rv_of_r550 = PchipInterpolator(
-            r550[r550_order],
-            native_rv[r550_order],
-            extrapolate=False,
-        )
-        model._avrv_native_mapping = (
-            native_rv,
-            r550,
-            k550,
-            r550_of_rv,
-            k550_of_rv,
-            rv_of_r550,
-        )
-        return model._avrv_native_mapping
-
-    def _av_rv_to_native(model, av, rv):
-        (
-            native_rv,
-            _r550_grid_for_rv,
-            _k550_for_rv,
-            r550_of_rv,
-            k550_of_rv,
-            _rv_of_r550,
-        ) = _native_mapping_arrays(model)
-        rv_values = np.asarray(rv, dtype=float)
-        av_values = np.asarray(av, dtype=float)
-        if (
-            np.any(~np.isfinite(rv_values))
-            or np.any(rv_values < native_rv[0])
-            or np.any(rv_values > native_rv[-1])
-        ):
-            raise ValueError(
-                f"Rv outside native extinction-law range [{native_rv[0]}, {native_rv[-1]}]"
-            )
-        r550_values = np.asarray(r550_of_rv(rv_values), dtype=float)
-        k550_values = np.asarray(k550_of_rv(rv_values), dtype=float)
-        a550_values = av_values * k550_values
-        if (
-            np.any(~np.isfinite(a550_values))
-            or np.any(a550_values < model.a550_grid[0])
-            or np.any(a550_values > model.a550_grid[-1])
-        ):
-            raise ValueError(
-                f"Av maps outside native A550 range "
-                f"[{model.a550_grid[0]}, {model.a550_grid[-1]}]"
-            )
-        return a550_values, r550_values
-
-    def _native_to_av_rv(model, a550, r550):
-        (
-            _native_rv,
-            _r550_grid_for_rv,
-            _k550_for_rv,
-            _r550_of_rv,
-            k550_of_rv,
-            rv_of_r550,
-        ) = _native_mapping_arrays(model)
-        r550_values = np.asarray(r550, dtype=float)
-        a550_values = np.asarray(a550, dtype=float)
-        rv_values = np.asarray(rv_of_r550(r550_values), dtype=float)
-        k550_values = np.asarray(k550_of_rv(rv_values), dtype=float)
-        av_values = a550_values / k550_values
-        if (
-            np.any(~np.isfinite(av_values))
-            or np.any(~np.isfinite(rv_values))
-            or np.any(k550_values <= 0)
-        ):
-            raise ValueError("invalid native A550/R550 to Av/Rv conversion")
-        return av_values, rv_values
-
-    def _log_avrv_to_native_jacobian(model, rv):
-        (
-            native_rv,
-            _r550_grid_for_rv,
-            _k550_for_rv,
-            r550_of_rv,
-            k550_of_rv,
-            _rv_of_r550,
-        ) = _native_mapping_arrays(model)
-        rv = float(rv)
-        if not np.isfinite(rv) or rv < native_rv[0] or rv > native_rv[-1]:
-            return -np.inf
-        k550 = float(k550_of_rv(rv))
-        dr550_drv = float(r550_of_rv.derivative()(rv))
-        determinant = k550 * abs(dr550_drv)
-        if not np.isfinite(determinant) or determinant <= 0:
-            return -np.inf
-        return float(np.log(determinant))
-
-    def _native_extinction_values(model, amount, shape):
-        if sample_in_av_rv:
-            a550, r550 = _av_rv_to_native(model, amount, shape)
-            return float(np.asarray(a550)), float(np.asarray(r550))
-        return float(amount), float(shape)
-
-    def _old_theta(theta):
-        teff, logg, mh, _amount, _shape, q = _full_theta(theta)
-        return np.asarray([teff, logg, mh, 0.0, 3.1, 0.0, q], dtype=float)
-
-    def _native_bounds_from_model(model):
-        p = np.asarray(model.params, dtype=float)
-        teff_lower = float(np.min(p[:, 0]))
-        teff_upper = float(np.max(p[:, 0]))
-        if not fix_logg_mh:
-            return teff_lower, teff_upper
-
-        candidate_teff = np.unique(p[:, 0])
-        probe = np.column_stack(
-            [candidate_teff, np.full_like(candidate_teff, fixed_logg), np.full_like(candidate_teff, fixed_mh)]
-        )
-        valid = np.asarray(model.tri.find_simplex(probe), dtype=int) >= 0
-        if not np.any(valid):
-            raise ValueError(
-                "fixed_logg/fixed_mh lies outside the native BOSZ interpolation hull: "
-                f"logg={fixed_logg}, [M/H]={fixed_mh}"
-            )
-        return float(np.min(candidate_teff[valid])), float(np.max(candidate_teff[valid]))
-
-    def _vertex_n(model, vertex):
-        if not hasattr(model, "_native_n_lru"):
-            model._native_n_lru = OrderedDict()
-        cache = model._native_n_lru
-        vertex = int(vertex)
-        if vertex in cache:
-            value = cache.pop(vertex)
-            cache[vertex] = value
-            return value
-        value = np.asarray(model.h5["N"][vertex, :, :, :], dtype=np.float32)
-        cache[vertex] = value
-        while len(cache) > native_vertex_cache_size:
-            cache.popitem(last=False)
-        return value
-
-    def band_n_native(model, teff, logg, mh, r550, a550, used_bands=None):
-        vertices, weights = model._simplex_weights(float(teff), float(logg), float(mh))
-        ir0, ir1, tr = model._bracket(model.r550_grid, float(r550))
-        ia0, ia1, ta = model._bracket(model.a550_grid, float(a550))
-        n_interp = np.zeros(len(model.bands), dtype=float)
-        for vertex, weight in zip(vertices, weights):
-            n_v = _vertex_n(model, vertex)
-            n_interp += float(weight) * (
-                (1.0 - tr) * (1.0 - ta) * n_v[ir0, ia0, :]
-                + tr * (1.0 - ta) * n_v[ir1, ia0, :]
-                + (1.0 - tr) * ta * n_v[ir0, ia1, :]
-                + tr * ta * n_v[ir1, ia1, :]
-            )
-        check = n_interp if used_bands is None else n_interp[[model.band_index[b] for b in used_bands]]
-        if np.any(~np.isfinite(check)) or np.any(check <= 0):
-            raise ValueError("non-positive interpolated native A550/R550 band integral")
-        return n_interp
-
-    def band_d_native(model, teff, logg, mh):
-        vertices, weights = model._simplex_weights(float(teff), float(logg), float(mh))
-        d_interp = np.zeros(len(model.bands), dtype=float)
-        for vertex, weight in zip(vertices, weights):
-            d_interp += float(weight) * np.asarray(model.h5["D"][int(vertex), :], dtype=float)
-        if np.any(~np.isfinite(d_interp)) or np.any(d_interp <= 0):
-            raise ValueError("non-positive interpolated intrinsic band integral")
-        return d_interp
-
-    def _simplex_weights_batch(model, points):
-        """Vectorized Delaunay lookup and barycentric weights."""
-        points = np.asarray(points, dtype=float)
-        simplices = np.asarray(model.tri.find_simplex(points), dtype=int)
-        if np.any(simplices < 0):
-            bad = points[simplices < 0][0]
-            raise ValueError(
-                "Point outside BOSZ convex hull: "
-                f"Teff={bad[0]}, logg={bad[1]}, [M/H]={bad[2]}"
-            )
-        transform = model.tri.transform[simplices]
-        bary = np.einsum(
-            "nij,nj->ni",
-            transform[:, :3, :],
-            points - transform[:, 3, :],
-            optimize=True,
-        )
-        weights = np.column_stack([bary, 1.0 - bary.sum(axis=1)])
-        vertices = model.tri.simplices[simplices].astype(int, copy=False)
-        return vertices, weights
-
-    def _bracket_batch(grid, values):
-        """Vectorized equivalent of model._bracket."""
-        grid = np.asarray(grid, dtype=float)
-        values = np.asarray(values, dtype=float)
-        if np.any(~np.isfinite(values)) or np.any(values < grid[0]) or np.any(values > grid[-1]):
-            raise ValueError(f"values outside grid [{grid[0]}, {grid[-1]}]")
-        hi = np.searchsorted(grid, values, side="right")
-        hi = np.clip(hi, 1, len(grid) - 1)
-        lo = hi - 1
-        at_upper = values >= grid[-1]
-        lo[at_upper] = len(grid) - 1
-        hi[at_upper] = len(grid) - 1
-        denominator = grid[hi] - grid[lo]
-        fraction = np.divide(
-            values - grid[lo],
-            denominator,
-            out=np.zeros_like(values, dtype=float),
-            where=denominator != 0,
-        )
-        return lo, hi, fraction
-
-    def band_extinction_batch_native(model, sample_table, chunk_size=None):
-        """Compatibility adapter to the shared vectorized model method."""
-        return model.band_extinction_batch(
-            sample_table,
-            bands=SED_BANDS,
-            chunk_size=int(chunk_size or band_extinction_batch_size),
-        )
-
-    def bounds_native(model):
-        if not getattr(model, "is_native_a550_r550", False):
-            raise ValueError(
-                f"{extinction_parameterization} fitting requires a native cache, "
-                f"got {model.cache_file}"
-            )
-        p = np.asarray(model.params, dtype=float)
-        teff_lower, teff_upper = _native_bounds_from_model(model)
-        if sample_in_av_rv:
-            (
-                native_rv,
-                _r550_for_rv,
-                k550_for_rv,
-                _r550_interp,
-                _k550_interp,
-                _rv_interp,
-            ) = _native_mapping_arrays(model)
-            amount_lower = 0.0
-            amount_upper = (
-                float(model.a550_grid[-1]) / float(np.min(k550_for_rv))
-            )
-            shape_lower = float(native_rv[0])
-            shape_upper = float(native_rv[-1])
-        else:
-            amount_lower = float(model.a550_grid[0])
-            amount_upper = float(model.a550_grid[-1])
-            shape_lower = float(model.r550_grid[0])
-            shape_upper = float(model.r550_grid[-1])
-        if fix_logg_mh:
-            lower = np.asarray([
-                teff_lower, amount_lower, shape_lower,
-                np.log10(3.0) - np.log10(50.0),
-            ], dtype=float)
-            upper = np.asarray([
-                teff_upper, amount_upper, shape_upper,
-                np.log10(1000.0) - np.log10(0.05),
-            ], dtype=float)
-        else:
-            lower = np.asarray([
-                teff_lower, np.min(p[:, 1]), np.min(p[:, 2]),
-                amount_lower, shape_lower,
-                np.log10(3.0) - np.log10(50.0),
-            ], dtype=float)
-            upper = np.asarray([
-                teff_upper, np.max(p[:, 1]), np.max(p[:, 2]),
-                amount_upper, shape_upper,
-                np.log10(1000.0) - np.log10(0.05),
-            ], dtype=float)
-        _patch_native_a550_r550_logroverd_only._active_model = model
-        return {"lower": lower, "upper": upper}
-
-    def model_mags_native(theta, model, zps, sed_bands):
-        teff, logg, mh, amount, shape, q = _full_theta(theta)
-        a550, r550 = _native_extinction_values(model, amount, shape)
-        n = band_n_native(model, teff, logg, mh, r550, a550, used_bands=sed_bands)
-        scale = (10.0**q * mapbase.sedbase.R_SUN_CM / mapbase.sedbase.KPC_CM) ** 2
-        if not np.isfinite(scale) or scale <= 0:
-            raise ValueError("bad R/D scale")
-        return np.asarray([
-            -2.5 * np.log10(n[model.band_index[band]]) + zps[band] - 2.5 * np.log10(scale)
-            for band in sed_bands
-        ], dtype=float)
-
-    def pc_residuals_native(theta, model, zps, pc_prior, pc_cov):
-        return old_pc_residuals(_old_theta(theta), model, zps, pc_prior, pc_cov)
-
-    def prior_residuals_native(theta, row):
-        if fix_logg_mh:
-            return np.zeros(0, dtype=float)
-        return old_prior_residuals(_old_theta(theta), row)
-
-    def residual_native(theta, row, model, zps, sed_bands, sed_obs, sed_err, pc_prior, pc_cov, bounds):
-        theta = np.asarray(theta, dtype=float)
-        lower = np.asarray(bounds["lower"], dtype=float)
-        upper = np.asarray(bounds["upper"], dtype=float)
-        n_bad = len(sed_obs) + len(pc_prior) + (0 if fix_logg_mh else 3)
-        if np.any(~np.isfinite(theta)) or np.any(theta < lower) or np.any(theta > upper):
-            return np.full(n_bad, 1.0e6)
-        try:
-            sed_pred = model_mags_native(theta, model, zps, sed_bands)
-            sed_res = (np.asarray(sed_obs, dtype=float) - sed_pred) / np.asarray(sed_err, dtype=float)
-            pc_output = pc_residuals_native(theta, model, zps, pc_prior, pc_cov)
-            pc_res = pc_output[0] if isinstance(pc_output, tuple) else pc_output
-            prior_res = prior_residuals_native(theta, row)
-            return np.concatenate([sed_res, np.asarray(pc_res, dtype=float), np.asarray(prior_res, dtype=float)])
-        except Exception:
-            return np.full(n_bad, 1.0e6)
-
-    def log_probability_native(
-        theta,
-        row,
-        model,
-        zps,
-        sed_bands,
-        sed_obs,
-        sed_err,
-        pc_prior,
-        pc_cov,
-        bounds,
-    ):
-        value = old_log_probability(
-            theta,
-            row,
-            model,
-            zps,
-            sed_bands,
-            sed_obs,
-            sed_err,
-            pc_prior,
-            pc_cov,
-            bounds,
-        )
-        if not np.isfinite(value) or not sample_in_av_rv:
-            return value
-        rv = float(np.asarray(theta, dtype=float)[sample_names.index("Rv")])
-        log_jacobian = _log_avrv_to_native_jacobian(model, rv)
-        if not np.isfinite(log_jacobian):
-            return -np.inf
-        return float(value + log_jacobian)
-
-    def center_native(row, bounds):
-        teff = float(np.clip(directbase._teff_center_from_period(row), bounds["lower"][0], bounds["upper"][0]))
-        a550 = directbase._av_center(row)
-        d = _finite(row.get("<d>", np.nan))
-        d = d if np.isfinite(d) and d > 0 else 5.0
-        q = np.log10(directbase._radius_seed_from_period(row)) - np.log10(d)
-        if fix_logg_mh:
-            center = np.asarray([teff, a550, 3.1, q], dtype=float)
-        else:
-            logg = latest_module.logg_prior_mu_latest(teff, row)
-            if not np.isfinite(logg):
-                logg = 2.0
-            mh = _finite(row.get("[Fe/H]", np.nan))
-            if not np.isfinite(mh):
-                mh = 0.0
-            center = np.asarray([teff, logg, mh, a550, 3.1, q], dtype=float)
-        return np.clip(center, bounds["lower"] + 1.0e-6, bounds["upper"] - 1.0e-6)
-
-    def draw_native(row, bounds, rng):
-        center = center_native(row, bounds)
-        teff = np.clip(rng.normal(center[0], 350.0), bounds["lower"][0] + 1e-6, bounds["upper"][0] - 1e-6)
-        if fix_logg_mh:
-            values = np.asarray([
-                teff,
-                rng.normal(center[1], 0.6),
-                rng.normal(center[2], 0.35),
-                rng.normal(center[3], 0.30),
-            ], dtype=float)
-            return np.clip(values, bounds["lower"] + 1.0e-6, bounds["upper"] - 1.0e-6)
-        logg_mu = latest_module.logg_prior_mu_latest(teff, row)
-        if not np.isfinite(logg_mu):
-            logg_mu = center[1]
-        mh_mu = _mh_prior_mu_used(row)[0]
-        values = np.asarray([
-            teff,
-            rng.normal(logg_mu, latest_module.LOGGF_PRIOR_SIGMA),
-            rng.normal(mh_mu, latest_module.FE_GRAD_SIGMA),
-            rng.normal(center[3], 0.6),
-            rng.normal(center[4], 0.35),
-            rng.normal(center[5], 0.30),
-        ], dtype=float)
-        return np.clip(values, bounds["lower"] + 1.0e-6, bounds["upper"] - 1.0e-6)
-
-    def initialize_native(row, bounds, nwalkers, random_seed):
-        rng = np.random.default_rng(random_seed)
-        nwalkers = int(max(nwalkers, 2 * len(sample_names) + 2))
-        walkers = []
-        while len(walkers) < nwalkers:
-            p = draw_native(row, bounds, rng)
-            if np.all(np.isfinite(p)) and np.all(p > bounds["lower"]) and np.all(p < bounds["upper"]):
-                walkers.append(p)
-        return np.asarray(walkers, dtype=float)
-
-    def run_emcee_native(row, model, zps, sed_bands, sed_obs, sed_err, pc_prior, pc_cov, bounds,
-                         nwalkers, nsteps, burnin, thin, random_seed, progress=False):
-        import emcee
-
-        p0 = initialize_native(row, bounds, nwalkers, random_seed)
-        sampler = emcee.EnsembleSampler(
-            p0.shape[0], len(sample_names), directbase.log_probability,
-            args=(row, model, zps, sed_bands, sed_obs, sed_err, pc_prior, pc_cov, bounds),
-        )
-        sampler.run_mcmc(p0, int(nsteps), progress=bool(progress))
-        flat = sampler.get_chain(discard=int(burnin), thin=int(thin), flat=True)
-        logp = sampler.get_log_prob(discard=int(burnin), thin=int(thin), flat=True)
-        samples = pd.DataFrame(flat, columns=sample_names)
-        if fix_logg_mh:
-            samples.insert(1, "logg", fixed_logg)
-            samples.insert(2, "MH", fixed_mh)
-        if sample_in_av_rv:
-            a550, r550 = _av_rv_to_native(
-                model,
-                samples["Av"].to_numpy(dtype=float),
-                samples["Rv"].to_numpy(dtype=float),
-            )
-            samples["A550"] = np.asarray(a550, dtype=float)
-            samples["R550"] = np.asarray(r550, dtype=float)
-        else:
-            av, rv = _native_to_av_rv(
-                model,
-                samples["A550"].to_numpy(dtype=float),
-                samples["R550"].to_numpy(dtype=float),
-            )
-            samples["Av"] = np.asarray(av, dtype=float)
-            samples["Rv"] = np.asarray(rv, dtype=float)
-        samples["R_over_D_Rsun_per_kpc"] = 10.0 ** samples["logR_over_D"]
-        samples["log_prob"] = logp
-        if ACTIVE_COMPUTE_BAND_EXTINCTION and ACTIVE_SAVE_BAND_EXTINCTION_DRAWS:
-            extinction = band_extinction_batch_native(model, samples)
-            for band_index, band in enumerate(SED_BANDS):
-                samples[f"A_band_{band}"] = extinction[:, band_index]
-        return sampler, samples
-
-    def band_extinction_for_sample(model, sample):
-        d = band_d_native(model, sample["Teff"], sample["logg"], sample["MH"])
-        n = band_n_native(model, sample["Teff"], sample["logg"], sample["MH"], sample["R550"], sample["A550"])
-        values = -2.5 * np.log10(n / d)
-        return {band: float(values[model.band_index[band]]) for band in SED_BANDS}
-
-    def _quantiles(out, name, values, best_value):
-        p16, p50, p84 = np.nanpercentile(np.asarray(values, dtype=float), [16, 50, 84])
-        out[f"{name}_p16"] = float(p16)
-        out[f"{name}_p50"] = float(p50)
-        out[f"{name}_p84"] = float(p84)
-        out[f"{name}_err_minus"] = float(p50 - p16)
-        out[f"{name}_err_plus"] = float(p84 - p50)
-        out[f"{name}_map_sample"] = float(best_value)
-
-    def summarize_native(row, samples, sampler, sed_bands, pc_prior, nsteps, burnin, thin):
-        legacy = samples.copy()
-        if not sample_in_av_rv:
-            legacy["Av"] = legacy["A550"]
-            legacy["Rv"] = legacy["R550"]
-        legacy["logD"] = 0.0
-        legacy["logR"] = legacy["logR_over_D"]
-        legacy["D_kpc"] = 1.0
-        legacy["R_Rsun"] = 10.0 ** legacy["logR_over_D"]
-        saved_params = list(directbase.PARAM_NAMES)
-        saved_derived = list(directbase.DERIVED_NAMES)
-        saved_model_mags = mapbase.model_mags
-        def legacy_model_mags_bridge(theta_old, model, zps, bands):
-            teff, logg, mh, amount, shape, logd, logr = np.asarray(theta_old, dtype=float)
-            return model_mags_native(
-                [teff, logg, mh, amount, shape, logr - logd],
-                model,
-                zps,
-                bands,
-            )
-        directbase.PARAM_NAMES = list(old_param_names)
-        directbase.DERIVED_NAMES = list(old_derived_names)
-        mapbase.model_mags = legacy_model_mags_bridge
-        try:
-            out = previous_summarize(row, legacy, sampler, sed_bands, pc_prior, nsteps, burnin, thin)
-        finally:
-            directbase.PARAM_NAMES = saved_params
-            directbase.DERIVED_NAMES = saved_derived
-            mapbase.model_mags = saved_model_mags
-        removable_prefixes = ["logD_", "logR_", "D_kpc_", "R_Rsun_"]
-        if not sample_in_av_rv:
-            removable_prefixes.extend(["Av_", "Rv_"])
-        for prefix in removable_prefixes:
-            for key in [k for k in out if k.startswith(prefix) and not k.startswith("logR_over_D_")]:
-                out.pop(key, None)
-
-        best_idx = int(np.nanargmax(samples["log_prob"].to_numpy(float)))
-        summary_names = list(
-            dict.fromkeys(
-                sample_names
-                + (["A550", "R550"] if sample_in_av_rv else ["Av", "Rv"])
-                + ["R_over_D_Rsun_per_kpc"]
-            )
-        )
-        for name in summary_names:
-            _quantiles(out, name, samples[name], samples.iloc[best_idx][name])
-        if fix_logg_mh:
-            for name, value in [("logg", fixed_logg), ("MH", fixed_mh)]:
-                _quantiles(out, name, samples[name], value)
-
-        model = _patch_native_a550_r550_logroverd_only._active_model
-        if not ACTIVE_COMPUTE_BAND_EXTINCTION:
-            out["band_extinction_computed"] = False
-            out["band_extinction_posterior_draws"] = 0
-            out["band_extinction_batch_size"] = 0
-            out["extinction_parameterization"] = extinction_parameterization
-            out["scale_parameterization"] = "logRoverD_only"
-            out["uses_distance_prior"] = False
-            out["uses_distance_prior_for_source"] = False
-            return out
-        n_draw = min(ACTIVE_BAND_EXTINCTION_DRAWS, len(samples))
-        draw_indices = np.linspace(0, len(samples) - 1, n_draw, dtype=int)
-        saved_extinction_columns = [f"A_band_{band}" for band in SED_BANDS]
-        if all(column in samples.columns for column in saved_extinction_columns):
-            extinction_draws = samples.iloc[draw_indices][saved_extinction_columns].to_numpy(dtype=float)
-            best_extinction = samples.iloc[best_idx][saved_extinction_columns].to_numpy(dtype=float)
-        else:
-            extinction_draws = band_extinction_batch_native(model, samples.iloc[draw_indices])
-            best_extinction = band_extinction_batch_native(model, samples.iloc[[best_idx]])[0]
-        for band_index, band in enumerate(SED_BANDS):
-            _quantiles(
-                out,
-                f"A_band_{band}",
-                extinction_draws[:, band_index],
-                best_extinction[band_index],
-            )
-        out["extinction_parameterization"] = extinction_parameterization
-        out["scale_parameterization"] = "logRoverD_only"
-        out["band_extinction_posterior_draws"] = int(n_draw)
-        out["band_extinction_batch_size"] = int(band_extinction_batch_size)
-        out["band_extinction_computed"] = True
-        out["uses_distance_prior"] = False
-        out["uses_distance_prior_for_source"] = False
-        return out
-
-    def corner_native(samples, row, out_dir):
-        import corner
-        import matplotlib.pyplot as plt
-
-        extinction_labels = (
-            [r"$A_V$", r"$R_V$"]
-            if sample_in_av_rv
-            else [r"$A_{550}$", r"$R_{550}$"]
-        )
-        labels = (
-            [r"$T_{\rm eff}$", *extinction_labels, r"$\log(R/D)$"]
-            if fix_logg_mh
-            else [
-                r"$T_{\rm eff}$",
-                r"$\log g$",
-                r"$[M/H]$",
-                *extinction_labels,
-                r"$\log(R/D)$",
-            ]
-        )
-        fig = corner.corner(samples[sample_names], labels=labels, quantiles=[0.16, 0.5, 0.84],
-                            show_titles=True, title_fmt=".3g", title_kwargs={"fontsize": 9})
-        out = Path(out_dir) / f"{row['selection_tag']}_{directbase._safe_name(row.get('Name', 'source'))}_corner.png"
-        fig.savefig(out, dpi=180, bbox_inches="tight")
-        plt.close(fig)
-        return out
-
-    mapbase.bounds_for_model = bounds_native
-    mapbase.model_mags = model_mags_native
-    mapbase.pc_prior_residuals = pc_residuals_native
-    mapbase.prior_residuals = prior_residuals_native
-    mapbase.residual = residual_native
-    latest_module.band_n_interpolated_latest = band_n_native
-    latest_module.model_mags_latest = model_mags_native
-    directbase.PARAM_NAMES = list(sample_names)
-    directbase.DERIVED_NAMES = ["R_over_D_Rsun_per_kpc"]
-    directbase.scale_parameterization = "logRoverD_only"
-    directbase._direct_center = center_native
-    directbase._draw_one_prior_position = draw_native
-    directbase.initialize_walkers_direct = initialize_native
-    directbase.log_probability = log_probability_native
-    directbase.run_emcee_direct = run_emcee_native
-    directbase.summarize_samples = summarize_native
-    directbase.make_corner_plot = corner_native
-    directbase._WORKER_MODEL = None
-    directbase._WORKER_ZPS = None
-    directbase._WORKER_PC_COEFF = None
-    directbase._WORKER_PC_COV_LONG = None
-    directbase._WORKER_BOUNDS = None
-
-
-_patch_native_a550_r550_logroverd_only._active_model = None
 
 
 def _write_native_mapping_and_band_extinction_summary(cache_file, out_dir, summary, write_band_summary=True):
@@ -1517,29 +547,6 @@ def _build_work_table_filtered(df: pd.DataFrame, quality_mode: str, max_stars):
     return out
 
 
-def _prior_residuals_missing_wang25(theta, row, latest_module):
-    teff, logg, mh, _av, _rv, logd, _logr = np.asarray(theta, dtype=float)
-    res = []
-
-    mu_loggF = latest_module.loggF_prior_mu_latest(row)
-    if np.isfinite(mu_loggF) and np.isfinite(teff) and teff > 0:
-        loggF = logg - 4.0 * np.log10(teff / 1.0e4)
-        res.append((loggF - mu_loggF) / latest_module.LOGGF_PRIOR_SIGMA)
-
-    mu_mh = _finite(row.get("mh_prior_mu_used", np.nan))
-    sig_mh = _finite(row.get("mh_prior_sigma", latest_module.FE_GRAD_SIGMA))
-    if np.isfinite(mu_mh) and np.isfinite(sig_mh) and sig_mh > 0:
-        res.append((mh - mu_mh) / sig_mh)
-
-    if bool(row.get("uses_distance_prior_for_source", False)):
-        d_prior = _finite(row.get("<d>", np.nan))
-        d_err = _finite(row.get("<d_error>", np.nan))
-        d_model = 10.0 ** logd
-        if np.isfinite(d_prior) and np.isfinite(d_err) and d_prior > 0 and d_err > 0:
-            res.append((d_model - d_prior) / d_err)
-    return np.asarray(res, dtype=float)
-
-
 def _make_summarize_missing_wang25(previous_summarize, latest_module, fix_logg_mh: bool):
     def summarize(row, samples, sampler, sed_bands, pc_prior, nsteps, burnin, thin):
         out = previous_summarize(row, samples, sampler, sed_bands, pc_prior, nsteps, burnin, thin)
@@ -1574,12 +581,9 @@ def _make_summarize_missing_wang25(previous_summarize, latest_module, fix_logg_m
 
 
 def _patch_filtered_behavior(latest_module, directbase, mapbase, *, fix_logg_mh: bool):
-    global ORIGINAL_BAND_VALUE, ORIGINAL_BUILD_WORK_TABLE
-    global ORIGINAL_PRIOR_RESIDUALS, ORIGINAL_SUMMARIZE_WITH_MISSING
+    global ORIGINAL_BAND_VALUE
 
     ORIGINAL_BAND_VALUE = latest_module._band_value
-    ORIGINAL_BUILD_WORK_TABLE = mapbase.build_work_table
-    ORIGINAL_PRIOR_RESIDUALS = mapbase.prior_residuals
 
     original_read = mapbase.read_merged_input
 
@@ -1594,72 +598,8 @@ def _patch_filtered_behavior(latest_module, directbase, mapbase, *, fix_logg_mh:
     mapbase.base_fail_reason = _base_fail_reason_filtered
     mapbase.build_work_table = _build_work_table_filtered
 
-    if not fix_logg_mh:
-        mapbase.prior_residuals = lambda theta, row: _prior_residuals_missing_wang25(theta, row, latest_module)
-        latest_module.prior_residuals_latest = mapbase.prior_residuals
-
     previous_summarize = directbase.summarize_samples
     directbase.summarize_samples = _make_summarize_missing_wang25(previous_summarize, latest_module, fix_logg_mh)
-    ORIGINAL_SUMMARIZE_WITH_MISSING = directbase.summarize_samples
-
-
-def _patch_missing_distance_initializer(directbase):
-    """Avoid degenerate walker starts when a source has no distance prior."""
-    global ORIGINAL_DRAW_ONE_PRIOR_POSITION, ORIGINAL_INITIALIZE_WALKERS
-    ORIGINAL_DRAW_ONE_PRIOR_POSITION = directbase._draw_one_prior_position
-    ORIGINAL_INITIALIZE_WALKERS = directbase.initialize_walkers_direct
-
-    def draw_one_prior_position_filtered(row, bounds, rng):
-        p = ORIGINAL_DRAW_ONE_PRIOR_POSITION(row, bounds, rng)
-        if _source_uses_distance_prior(row):
-            return p
-        names = list(directbase.PARAM_NAMES)
-        if "logD" not in names:
-            return p
-        idx = names.index("logD")
-        lower = np.asarray(bounds["lower"], dtype=float)
-        upper = np.asarray(bounds["upper"], dtype=float)
-        center = np.asarray(directbase._direct_center(row, bounds), dtype=float)
-        # With no distance prior the old draw kept logD fixed at the center,
-        # which can make emcee reject the initial ensemble.  A 0.35 dex scatter
-        # is broad but still comfortably inside the model bounds for most stars.
-        p[idx] = rng.normal(center[idx], 0.35)
-        p[idx] = np.clip(p[idx], lower[idx] + 1.0e-6, upper[idx] - 1.0e-6)
-        return p
-
-    directbase._draw_one_prior_position = draw_one_prior_position_filtered
-
-    def initialize_walkers_direct_filtered(row, bounds, nwalkers, random_seed):
-        rng = np.random.default_rng(random_seed)
-        ndim = len(directbase.PARAM_NAMES)
-        nwalkers_eff = int(max(nwalkers, 2 * ndim + 2))
-        lower = np.asarray(bounds["lower"], dtype=float)
-        upper = np.asarray(bounds["upper"], dtype=float)
-
-        p0 = []
-        n_try = 0
-        while len(p0) < nwalkers_eff and n_try < 10000:
-            n_try += 1
-            p = directbase._draw_one_prior_position(row, bounds, rng)
-            if np.all(np.isfinite(p)) and np.all(p > lower) and np.all(p < upper):
-                p0.append(p)
-
-        if len(p0) < nwalkers_eff:
-            center = np.asarray(directbase._direct_center(row, bounds), dtype=float)
-            scale = np.full(ndim, 0.03, dtype=float)
-            names = list(directbase.PARAM_NAMES)
-            for name, value in {"Teff": 50.0, "Av": 0.05, "Rv": 0.03, "logD": 0.005, "logR": 0.02}.items():
-                if name in names:
-                    scale[names.index(name)] = value
-            if (not _source_uses_distance_prior(row)) and "logD" in names:
-                scale[names.index("logD")] = 0.35
-            while len(p0) < nwalkers_eff:
-                p = center + rng.normal(0.0, scale)
-                p = np.clip(p, lower + 1.0e-6, upper - 1.0e-6)
-                p0.append(p)
-        return np.asarray(p0, dtype=float)
-
-    directbase.initialize_walkers_direct = initialize_walkers_direct_filtered
 
 
 def _set_active_filter_config(
@@ -1767,7 +707,7 @@ def _build_residual_tables(selected, summary, directbase, mapbase, out_dir: Path
                     raise ValueError("no final retained SED bands")
             sed_err_eff = np.sqrt(np.asarray(sed_err_cat, dtype=float) ** 2 + floors**2)
             theta = _theta_from_summary(srow, directbase.PARAM_NAMES)
-            pred = mapbase.model_mags(theta, model, zps, sed_bands)
+            pred = model6.model_magnitudes(theta, model, zps, sed_bands)
         except Exception as exc:
             rows.append(
                 {
@@ -1865,7 +805,7 @@ def _config_slug(
     bp_max=20.3,
     require_gaia_vari_cepheid: bool = False,
     use_distance_prior: bool = True,
-    scale_parameterization="logR_logD",
+    scale_parameterization="logRoverD_only",
     pc_prior_mode="1sigma",
     pc_prior_scale=None,
     extinction_law=DEFAULT_EXTINCTION_LAW,
@@ -1947,8 +887,8 @@ def fit_selected_photometry(
     fixed_logg=2.0,
     fixed_mh=0.0,
     use_vi_pc_prior=False,
-    use_distance_prior=True,
-    scale_parameterization="logR_logD",
+    use_distance_prior=False,
+    scale_parameterization="logRoverD_only",
     pc_prior_mode="1sigma",
     pc_prior_scale=None,
     extinction_law=DEFAULT_EXTINCTION_LAW,
@@ -2008,19 +948,9 @@ def fit_selected_photometry(
     ACTIVE_USE_DISTANCE_PRIOR = bool(use_distance_prior)
     scale_parameterization = _normalize_scale_parameterization(scale_parameterization)
     extinction_parameterization = _normalize_extinction_parameterization(extinction_parameterization)
-    if extinction_parameterization in NATIVE_EXTINCTION_PARAMETERIZATIONS:
-        if use_distance_prior:
-            raise ValueError("scale_parameterization='logRoverD_only' requires use_distance_prior=False")
-        if scale_parameterization != "logRoverD_only":
-            raise ValueError(
-                f"extinction_parameterization={extinction_parameterization!r} "
-                "requires scale_parameterization='logRoverD_only'"
-            )
-    elif scale_parameterization == "logRoverD_only":
-        raise ValueError(
-            "scale_parameterization='logRoverD_only' is available with "
-            "extinction_parameterization='A550_R550' or 'Av_Rv'"
-        )
+    if (extinction_parameterization != "A550_R550" or scale_parameterization != "logRoverD_only"
+            or use_distance_prior or use_vi_pc_prior):
+        raise ValueError("The fiducial fit requires A550/R550, log(R/D), and the optical–infrared PC prior.")
     _set_active_pc_prior_config(pc_prior_mode, pc_prior_scale)
     extinction_law_requested, extinction_law_used, resolved_cache_file, extinction_cache_source = _resolve_extinction_cache_file(
         extinction_law=extinction_law,
@@ -2086,10 +1016,8 @@ def fit_selected_photometry(
         pc_coeff_file=pc_coeff_file or latest_module.DEFAULT_PC_COEFF_FILE,
         pc_cov_file=pc_cov_file or latest_module.DEFAULT_PC_COV_FILE,
     )
-    _patch_pc_prior_strength(latest_module, mapbase)
 
     _patch_filtered_behavior(latest_module, directbase, mapbase, fix_logg_mh=fix_logg_mh)
-    _patch_missing_distance_initializer(directbase)
 
     sfloor._apply_source_floor_patches(
         directbase=directbase,
@@ -2098,25 +1026,15 @@ def fit_selected_photometry(
         use_source_dependent_floor=use_source_dependent_floor,
         floor_config=floor_config,
     )
-    if extinction_parameterization in NATIVE_EXTINCTION_PARAMETERIZATIONS:
-        _patch_native_a550_r550_logroverd_only(
-            directbase,
-            mapbase,
-            latest_module,
-            extinction_parameterization=extinction_parameterization,
-            fix_logg_mh=fix_logg_mh,
-            fixed_logg=fixed_logg,
-            fixed_mh=fixed_mh,
-            band_extinction_draws=band_extinction_draws,
-            band_extinction_batch_size=band_extinction_batch_size,
-            compute_band_extinction_posterior=compute_band_extinction_posterior,
-            save_band_extinction_draws=save_band_extinction_draws,
-            native_vertex_cache_size=native_vertex_cache_size,
-        )
-    else:
-        _patch_scale_parameterization(directbase, mapbase, latest_module, scale_parameterization)
+    directbase.ACTIVE_COMPUTE_BAND_EXTINCTION = bool(compute_band_extinction_posterior)
+    directbase.ACTIVE_SAVE_BAND_EXTINCTION_DRAWS = bool(save_band_extinction_draws)
+    directbase.ACTIVE_BAND_EXTINCTION_DRAWS = int(band_extinction_draws)
+    directbase.BAND_EXTINCTION_BATCH_SIZE = int(band_extinction_batch_size)
+    directbase.VERTEX_CACHE_SIZE = int(native_vertex_cache_size)
+    if min(directbase.ACTIVE_BAND_EXTINCTION_DRAWS, directbase.BAND_EXTINCTION_BATCH_SIZE, directbase.VERTEX_CACHE_SIZE) < 1:
+        raise ValueError("Draw count, batch size and vertex cache size must be positive")
 
-    selected, summary, samples = directbase.run_mw_sed_pcprior_method2_distanceprior_emcee_direct(
+    selected, summary, samples = directbase.sample_selected_stars(
         n_stars=n_stars,
         quality_mode=quality_mode,
         nwalkers=nwalkers,

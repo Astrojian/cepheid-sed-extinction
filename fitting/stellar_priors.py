@@ -255,47 +255,6 @@ def _band_value(row, band: str):
     return "", "", np.nan, np.nan
 
 
-def has_band_latest(row, band: str) -> bool:
-    return np.isfinite(_band_value(row, band)[2])
-
-
-def assign_quality_tier_latest(row) -> str:
-    has = {band: has_band_latest(row, band) for band in SED_BANDS}
-    if all(has[b] for b in SED_BANDS):
-        return "primary_7band"
-    if all(has[b] for b in ["BP", "G", "RP"]) and any(has[b] for b in ["J", "H", "K", "W1"]):
-        return "secondary_4plus"
-    return "not_fit"
-
-
-def row_sed_vector_latest(row):
-    used, obs, err = [], [], []
-    for band in SED_BANDS:
-        _mcol, _ecol, mag, magerr = _band_value(row, band)
-        if np.isfinite(mag) and np.isfinite(magerr) and magerr > 0:
-            used.append(band)
-            obs.append(mag)
-            err.append(magerr)
-    return used, np.asarray(obs, dtype=float), np.asarray(err, dtype=float)
-
-
-def base_fail_reason_latest(row, quality_mode: str) -> str:
-    tier = row.get("quality_tier", "not_fit")
-    if quality_mode == "primary" and tier != "primary_7band":
-        return "not_primary_7band"
-    if quality_mode in ("secondary", "all") and tier == "not_fit":
-        return "missing_GBPRP_or_no_JHKW1"
-    for col in ["<d>", "<d_error>", "period_used", "RGC_Wang25_kpc", "FeH_prior_mu_RGC_gradient"]:
-        val = _finite(row.get(col, np.nan))
-        if not np.isfinite(val):
-            return f"missing_{col}"
-    if _finite(row.get("<d>")) <= 0 or _finite(row.get("<d_error>")) <= 0:
-        return "bad_distance_prior"
-    if _finite(row.get("period_used")) <= 0:
-        return "bad_period"
-    return ""
-
-
 def load_pc_tables_latest(pc_coeff_file=DEFAULT_PC_COEFF_FILE, pc_cov_file=DEFAULT_PC_COV_FILE):
     coeff = pd.read_csv(pc_coeff_file)
     cov = pd.read_csv(pc_cov_file)
@@ -355,162 +314,6 @@ def build_pc_prior_latest(row, pc_coeff: pd.DataFrame, pc_cov_long: pd.DataFrame
     pc_prior = pd.DataFrame(rows)
     pc_prior["sigma_PC_diag"] = np.sqrt(np.diag(cov))
     return pc_prior, cov
-
-
-def intrinsic_color_syn_latest(theta, model, zps, pc_prior):
-    teff, logg, mh, _av, _rv, _logd, _logr = theta
-    used_main = sorted(
-        b
-        for b in set(pc_prior["band1"].astype(str)).union(set(pc_prior["band2"].astype(str)))
-        if b in model.band_index
-    )
-    d_main = band_d_interpolated_latest(model, teff, logg, mh, used_bands=used_main) if used_main else None
-    d_vi = None
-    colors = []
-    for _, r in pc_prior.iterrows():
-        b1 = str(r["band1"])
-        b2 = str(r["band2"])
-
-        def mag_for_band(band):
-            nonlocal d_vi
-            if band not in zps:
-                raise KeyError(f"zero-point table lacks band {band}; cannot evaluate {r['color']}")
-            if band in model.band_index:
-                return -2.5 * np.log10(d_main[model.band_index[band]]) + zps[band]
-            if band in {"V", "I"}:
-                vi_model = get_vi_model_latest()
-                if band not in vi_model.band_index:
-                    raise KeyError(f"V/I cache lacks band {band}; cannot evaluate {r['color']}")
-                if d_vi is None:
-                    d_vi = band_d_interpolated_latest(vi_model, teff, logg, mh, used_bands=["V", "I"])
-                return -2.5 * np.log10(d_vi[vi_model.band_index[band]]) + zps[band]
-            raise KeyError(f"model cache lacks band {band}; cannot evaluate {r['color']}")
-
-        m1 = mag_for_band(b1)
-        m2 = mag_for_band(b2)
-        colors.append(float(m1 - m2))
-    return np.asarray(colors, dtype=float)
-
-
-def get_vi_model_latest():
-    global VI_MODEL
-    if VI_MODEL is None:
-        PreconvolvedBOSZModel = mapbase.sedbase._import_model()
-        VI_MODEL = PreconvolvedBOSZModel(cache_file=VI_CACHE_FILE_FOR_PC)
-    return VI_MODEL
-
-
-def pc_prior_residuals_latest(theta, model, zps, pc_prior, pc_cov):
-    c_syn = intrinsic_color_syn_latest(theta, model, zps, pc_prior)
-    delta = c_syn - pc_prior["C_PC"].to_numpy(float)
-    return mapbase.stable_whiten(delta, pc_cov)
-
-
-def band_d_interpolated_latest(model, teff, logg, mh, used_bands=None):
-    vertices, weights = model._simplex_weights(float(teff), float(logg), float(mh))
-    if not hasattr(model, "_sed_d_vertex_cache"):
-        model._sed_d_vertex_cache = {}
-    d_interp = np.zeros(len(model.bands), dtype=float)
-    for vertex, weight in zip(vertices, weights):
-        vertex = int(vertex)
-        if vertex not in model._sed_d_vertex_cache:
-            model._sed_d_vertex_cache[vertex] = model.h5["D"][vertex, :].astype(np.float32)
-        d_interp += float(weight) * model._sed_d_vertex_cache[vertex].astype(float)
-    if used_bands is None:
-        check = d_interp
-    else:
-        idx = [model.band_index[b] for b in used_bands]
-        check = d_interp[idx]
-    if np.any(~np.isfinite(check)) or np.any(check <= 0):
-        raise ValueError("non-positive interpolated intrinsic band integral in used bands")
-    return d_interp
-
-
-def band_n_interpolated_latest(model, teff, logg, mh, rv, av, used_bands=None):
-    vertices, weights = model._simplex_weights(float(teff), float(logg), float(mh))
-    ir0, ir1, tr = model._bracket(model.rv_grid, float(rv))
-    ia0, ia1, ta = model._bracket(model.av_grid, float(av))
-    n_interp = np.zeros(len(model.bands), dtype=float)
-    if not hasattr(model, "_sed_n_vertex_cache"):
-        model._sed_n_vertex_cache = {}
-
-    for vertex, weight in zip(vertices, weights):
-        vertex = int(vertex)
-        if vertex not in model._sed_n_vertex_cache:
-            model._sed_n_vertex_cache[vertex] = model.h5["N"][vertex, :, :, :].astype(np.float32)
-        n_v = model._sed_n_vertex_cache[vertex]
-        n00 = n_v[ir0, ia0, :].astype(float)
-        n10 = n_v[ir1, ia0, :].astype(float)
-        n01 = n_v[ir0, ia1, :].astype(float)
-        n11 = n_v[ir1, ia1, :].astype(float)
-        n_rv_av = (
-            (1.0 - tr) * (1.0 - ta) * n00
-            + tr * (1.0 - ta) * n10
-            + (1.0 - tr) * ta * n01
-            + tr * ta * n11
-        )
-        n_interp += float(weight) * n_rv_av
-    if used_bands is None:
-        check = n_interp
-    else:
-        idx = [model.band_index[b] for b in used_bands]
-        check = n_interp[idx]
-    if np.any(~np.isfinite(check)) or np.any(check <= 0):
-        raise ValueError("non-positive interpolated extincted band integral in used bands")
-    return n_interp
-
-
-def model_mags_latest(theta, model, zps, sed_bands):
-    teff, logg, mh, av, rv, logd, logr = theta
-    n = band_n_interpolated_latest(model, teff, logg, mh, rv, av, used_bands=sed_bands)
-    radius_cm = (10.0**logr) * mapbase.sedbase.R_SUN_CM
-    distance_cm = (10.0**logd) * mapbase.sedbase.KPC_CM
-    scale = (radius_cm / distance_cm) ** 2
-    if not np.isfinite(scale) or scale <= 0:
-        raise ValueError("bad R/D scale")
-    out = []
-    for band in sed_bands:
-        i = model.band_index[band]
-        out.append(float(-2.5 * np.log10(n[i]) + zps[band] - 2.5 * np.log10(scale)))
-    return np.asarray(out, dtype=float)
-
-
-def prior_residuals_latest(theta, row):
-    teff, logg, mh, _av, _rv, logd, _logr = theta
-    res = []
-
-    mu_loggF = loggF_prior_mu_latest(row)
-    if np.isfinite(mu_loggF) and np.isfinite(teff) and teff > 0:
-        loggF = logg - 4.0 * np.log10(teff / 1.0e4)
-        res.append((loggF - mu_loggF) / LOGGF_PRIOR_SIGMA)
-
-    mu_mh = _finite(row.get("FeH_prior_mu_RGC_gradient", row.get("[Fe/H]", np.nan)))
-    if np.isfinite(mu_mh):
-        res.append((mh - mu_mh) / FE_GRAD_SIGMA)
-
-    d_prior = _finite(row.get("<d>", np.nan))
-    d_err = _finite(row.get("<d_error>", np.nan))
-    d_model = 10.0 ** logd
-    if np.isfinite(d_prior) and np.isfinite(d_err) and d_prior > 0 and d_err > 0:
-        res.append((d_model - d_prior) / d_err)
-
-    return np.asarray(res, dtype=float)
-
-
-def residual_latest(theta, row, model, zps, sed_bands, sed_obs, sed_err, pc_prior, pc_cov, bounds):
-    theta = np.asarray(theta, dtype=float)
-    lower, upper = bounds["lower"], bounds["upper"]
-    n_bad = len(sed_obs) + len(PC_COLOR_DEFS) + 3
-    if np.any(~np.isfinite(theta)) or np.any(theta < lower) or np.any(theta > upper):
-        return np.full(n_bad, 1e6)
-    try:
-        sed_pred = model_mags_latest(theta, model, zps, sed_bands)
-        sed_res = (sed_obs - sed_pred) / sed_err
-        pc_res, _ = pc_prior_residuals_latest(theta, model, zps, pc_prior, pc_cov)
-        prior_res = prior_residuals_latest(theta, row)
-        return np.concatenate([sed_res, pc_res, prior_res])
-    except Exception:
-        return np.full(n_bad, 1e6)
 
 
 def summarize_samples_latest(row, samples, sampler, sed_bands, pc_prior, nsteps, burnin, thin):
@@ -587,14 +390,7 @@ def _apply_latest_patches(
     mapbase.MAGERR_COL = {b: MAG_CANDIDATES[b][0][1] for b in SED_BANDS}
     cache_file = Path(cache_file)
     vi_cache_file = Path(vi_cache_file)
-    mapbase.sedbase.CACHE_FILE = cache_file
-    global VI_MODEL, VI_CACHE_FILE_FOR_PC
-    if any(color == "V-I" for color, _, _ in PC_COLOR_DEFS) and not vi_cache_file.exists():
-        raise FileNotFoundError(
-            f"V/I pre-convolved cache is required for the V-I PC prior but was not found: {vi_cache_file}"
-        )
-    VI_CACHE_FILE_FOR_PC = vi_cache_file
-    VI_MODEL = None
+    mapbase.CACHE_FILE = cache_file
 
     mapbase.read_merged_input = lambda: read_merged_input_latest(phot_file, wang25_file, old_phot_file)
     mapbase.load_zps = lambda: load_zps_latest(zp_file)
@@ -602,17 +398,7 @@ def _apply_latest_patches(
     mapbase.pc_mode_for_row = pc_mode_for_row_latest
     mapbase.logp_for_pc = logp_for_pc_latest
     mapbase.logg_prior_mu = logg_prior_mu_latest
-    mapbase.prior_residuals = prior_residuals_latest
-    mapbase.row_sed_vector = row_sed_vector_latest
-    mapbase.has_band = has_band_latest
-    mapbase.assign_quality_tier = assign_quality_tier_latest
-    mapbase.base_fail_reason = base_fail_reason_latest
     mapbase.build_pc_prior = build_pc_prior_latest
-    mapbase.intrinsic_color_syn = intrinsic_color_syn_latest
-    mapbase.pc_prior_residuals = pc_prior_residuals_latest
-    mapbase.model_mags = model_mags_latest
-    mapbase.residual = residual_latest
-
     # Patch direct-emcee output globals.
     directbase.OUT_DIR = out_dir
     directbase.SELECTED_OUT = out_dir / "MW_SED_latest_noqualityPC_loggF_RGCFeH011_selected.csv"
@@ -627,88 +413,3 @@ def _apply_latest_patches(
     directbase._WORKER_PC_COEFF = None
     directbase._WORKER_PC_COV_LONG = None
     directbase._WORKER_BOUNDS = None
-
-
-def run_mw_sed_latest_pc_loggF_rgcFeH_distanceprior_emcee_direct(
-    n_stars=30,
-    quality_mode="primary",
-    pc_coeff_file=DEFAULT_PC_COEFF_FILE,
-    pc_cov_file=DEFAULT_PC_COV_FILE,
-    phot_file=DEFAULT_PHOT_FILE,
-    wang25_file=DEFAULT_WANG25_FILE,
-    old_phot_file=DEFAULT_OLD_PHOT_FILE,
-    zp_file=DEFAULT_ZP_FILE,
-    cache_file=DEFAULT_CACHE_FILE,
-    vi_cache_file=DEFAULT_VI_CACHE_FILE,
-    out_dir=DEFAULT_OUT_DIR,
-    mh_prior_mode="rgc_fe_gradient",
-    mh_prior_sigma=FE_GRAD_SIGMA,
-    nwalkers=32,
-    nsteps=2500,
-    burnin=800,
-    thin=10,
-    random_seed=42,
-    save_samples="diagnostic",
-    make_corner=True,
-    make_plots=True,
-    progress=False,
-    n_workers=1,
-    resume=False,
-):
-    """Run the latest pure-photometry SED fit.
-
-    ``make_plots`` and ``resume`` are accepted for notebook-interface
-    compatibility.  The underlying direct-emcee fitter always writes summary
-    CSVs and saves per-source SED plots for saved diagnostic samples.
-    """
-    if str(mh_prior_mode) != "rgc_fe_gradient":
-        raise ValueError("This latest method only supports mh_prior_mode='rgc_fe_gradient'")
-    if abs(float(mh_prior_sigma) - FE_GRAD_SIGMA) > 1.0e-12:
-        raise ValueError("This latest method fixes mh_prior_sigma=0.11 dex")
-
-    _apply_latest_patches(
-        out_dir=out_dir,
-        phot_file=phot_file,
-        wang25_file=wang25_file,
-        old_phot_file=old_phot_file,
-        zp_file=zp_file,
-        cache_file=cache_file,
-        vi_cache_file=vi_cache_file,
-        pc_coeff_file=pc_coeff_file,
-        pc_cov_file=pc_cov_file,
-    )
-
-    selected, summary, samples = directbase.run_mw_sed_pcprior_method2_distanceprior_emcee_direct(
-        n_stars=n_stars,
-        quality_mode=quality_mode,
-        nwalkers=nwalkers,
-        nsteps=nsteps,
-        burnin=burnin,
-        thin=thin,
-        random_seed=random_seed,
-        save_samples=save_samples,
-        make_corner=make_corner,
-        progress=progress,
-        n_workers=n_workers,
-    )
-
-    runinfo_path = Path(out_dir) / "MW_SED_latest_noqualityPC_loggF_RGCFeH011_runinfo_extra.json"
-    runinfo = {
-        "pc_prior_version": "LMC_temperature_six_WC2023_Rv3p4_no_quality_3sigma",
-        "pc_quality_filter": "finite_only_plus_3sigma_clip",
-        "pc_coeff_file": str(pc_coeff_file),
-        "pc_cov_file": str(pc_cov_file),
-        "phot_file": str(phot_file),
-        "zp_file": str(zp_file),
-        "cache_file": str(cache_file),
-        "vi_cache_file": str(vi_cache_file),
-        "mh_prior_mode": "RGC_Fe_gradient_CMetaLL_Table4",
-        "mh_prior_sigma": FE_GRAD_SIGMA,
-        "loggF_prior_sigma": LOGGF_PRIOR_SIGMA,
-        "sed_bands": SED_BANDS,
-        "pc_color_defs": PC_COLOR_DEFS,
-    }
-    with open(runinfo_path, "w", encoding="utf-8") as f:
-        json.dump(runinfo, f, ensure_ascii=False, indent=2)
-
-    return selected, summary, samples

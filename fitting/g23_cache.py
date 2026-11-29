@@ -465,10 +465,6 @@ def build_native_a550_r550_cache(
     return cache_file
 
 
-def build_all_native_a550_r550_caches(laws=("G23",), **kwargs):
-    return {law: build_native_a550_r550_cache(law=law, **kwargs) for law in laws}
-
-
 def build_johnson_bv_companion_cache(
     law="G23",
     cache_file=None,
@@ -611,14 +607,14 @@ def build_johnson_bv_companion_cache(
 class PreconvolvedBOSZModel:
     """Read either a native A550/R550 cache or a legacy Av/Rv cache."""
 
-    def __init__(self, cache_file):
+    def __init__(self, cache_file, vertex_cache_size=128):
+        self.vertex_cache_size = vertex_cache_size
         self.cache_file = Path(cache_file)
         self.h5 = h5py.File(self.cache_file, "r")
         self.params = np.asarray(self.h5["params"][:], dtype=float)
         self.bands = [x.decode() if isinstance(x, bytes) else str(x) for x in self.h5["bands"][:]]
         self.band_index = {band: i for i, band in enumerate(self.bands)}
         self.base_band = "RP"
-        self.color_bands = [b for b in ["BP", "G", "J", "H", "K", "W1"] if b in self.band_index]
         self.is_native_a550_r550 = "a550_grid" in self.h5 and "r550_grid" in self.h5
         if self.is_native_a550_r550:
             self.a550_grid = np.asarray(self.h5["a550_grid"][:], dtype=float)
@@ -651,41 +647,6 @@ class PreconvolvedBOSZModel:
             return len(grid) - 1, len(grid) - 1, 0.0
         lo = hi - 1
         return lo, hi, float((value - grid[lo]) / (grid[hi] - grid[lo]))
-
-    def band_integrals(self, teff, logg, mh, shape, amount):
-        vertices, weights = self._simplex_weights(teff, logg, mh)
-        shape_grid = self.r550_grid if self.is_native_a550_r550 else self.rv_grid
-        amount_grid = self.a550_grid if self.is_native_a550_r550 else self.av_grid
-        ir0, ir1, tr = self._bracket(shape_grid, shape)
-        ia0, ia1, ta = self._bracket(amount_grid, amount)
-        d_interp = np.zeros(len(self.bands), dtype=float)
-        n_interp = np.zeros(len(self.bands), dtype=float)
-        for vertex, weight in zip(vertices, weights):
-            d_v = np.asarray(self.h5["D"][vertex, :], dtype=float)
-            n00 = np.asarray(self.h5["N"][vertex, ir0, ia0, :], dtype=float)
-            n10 = np.asarray(self.h5["N"][vertex, ir1, ia0, :], dtype=float)
-            n01 = np.asarray(self.h5["N"][vertex, ir0, ia1, :], dtype=float)
-            n11 = np.asarray(self.h5["N"][vertex, ir1, ia1, :], dtype=float)
-            n_value = (
-                (1.0 - tr) * (1.0 - ta) * n00 + tr * (1.0 - ta) * n10
-                + (1.0 - tr) * ta * n01 + tr * ta * n11
-            )
-            d_interp += weight * d_v
-            n_interp += weight * n_value
-        if np.any(~np.isfinite(d_interp)) or np.any(d_interp <= 0):
-            raise ValueError("non-positive interpolated intrinsic band integral")
-        if np.any(~np.isfinite(n_interp)) or np.any(n_interp <= 0):
-            raise ValueError("non-positive interpolated extincted band integral")
-        return d_interp, n_interp
-
-    def band_extinction(self, teff, logg, mh, r550=None, a550=None, rv=None, av=None):
-        if self.is_native_a550_r550:
-            shape, amount = r550, a550
-        else:
-            shape, amount = rv, av
-        d, n = self.band_integrals(teff, logg, mh, float(shape), float(amount))
-        values = -2.5 * np.log10(n / d)
-        return {band: float(values[i]) for i, band in enumerate(self.bands)}
 
     def band_extinction_batch(self, sample_table, bands=None, chunk_size=512):
         """Compute band extinction for many A550/R550 posterior draws.
@@ -776,12 +737,6 @@ class PreconvolvedBOSZModel:
                 raise ValueError("non-positive batch band integral")
             output[start:stop] = -2.5 * np.log10(n_used / d_used)
         return output
-
-    def color_excess(self, teff, logg, mh, rv, av, color_bands=None):
-        values = self.band_extinction(teff, logg, mh, rv=rv, av=av)
-        if color_bands is None:
-            color_bands = self.color_bands
-        return {f"E_{band}_RP": values[band] - values["RP"] for band in color_bands}
 
 
 def _cli():

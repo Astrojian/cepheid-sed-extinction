@@ -193,10 +193,6 @@ def _is_f_mode(row) -> bool:
     return _mode_for_floor(row) == "F"
 
 
-def _is_1o_mode(row) -> bool:
-    return _mode_for_floor(row) == "1O"
-
-
 def _is_single_f_mode(row) -> bool:
     return _mode_label_for_floor(row) == "F"
 
@@ -826,8 +822,8 @@ def run_fiducial_fit(
     fixed_logg=2.0,
     fixed_mh=0.0,
     use_vi_pc_prior=False,
-    use_distance_prior=True,
-    scale_parameterization="logR_logD",
+    use_distance_prior=False,
+    scale_parameterization="logRoverD_only",
     pc_prior_mode="1sigma",
     pc_prior_scale=None,
     extinction_law=ffloor.DEFAULT_EXTINCTION_LAW,

@@ -28,6 +28,10 @@ FITTING_DIR = BASE_DIR / "fitting"
 FIT_MODULE = "fiducial"
 FIT_SCRIPT = FITTING_DIR / f"{FIT_MODULE}.py"
 RUNTIME_DEPENDENCY_FILES = (
+    FITTING_DIR / "six_parameter_model.py",
+    FITTING_DIR / "period_colour_model.py",
+    FITTING_DIR / "mcmc_sampling.py",
+    FITTING_DIR / "stellar_priors.py",
     FITTING_DIR / "photometric_likelihood.py",
     FITTING_DIR / "g23_cache.py",
 )

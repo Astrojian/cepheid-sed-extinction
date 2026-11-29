@@ -10,6 +10,7 @@ import shutil
 import sys
 from pathlib import Path
 
+from fitting import six_parameter_model as model6
 import numpy as np
 import pandas as pd
 
@@ -183,8 +184,7 @@ def _summary_model_and_zps(directbase, mapbase):
     if model is not None and zps is not None:
         return model, zps
     zps = mapbase.load_zps()
-    PreconvolvedBOSZModel = mapbase.sedbase._import_model()
-    model = PreconvolvedBOSZModel(cache_file=mapbase.sedbase.CACHE_FILE)
+    model = directbase.open_model()
     return model, zps
 
 
@@ -219,7 +219,7 @@ def make_summarize_samples_with_source_floor(directbase, mapbase):
 
             model, zps = _summary_model_and_zps(directbase, mapbase)
             theta = _theta_from_summary(out, directbase.PARAM_NAMES)
-            pred = mapbase.model_mags(theta, model, zps, sed_bands_no)
+            pred = model6.model_magnitudes(theta, model, zps, sed_bands_no)
             delta = np.asarray(sed_obs, dtype=float) - np.asarray(pred, dtype=float)
             var_no = np.asarray(sed_err_no, dtype=float) ** 2
             var_floor = sed_err_eff**2
