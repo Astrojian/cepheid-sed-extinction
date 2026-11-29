@@ -49,9 +49,15 @@ The [fiducial fitter](fitting/fiducial.py) uses the [six-parameter model](fittin
    unzip fit-inputs.zip
    ```
 
-   Expected SHA-256 values are `3c3a8796b39df8f99606acc2ce336de15c4d82b183acc22d6a7baa95d111ecbe` for the ZIP and `cdb382decbecd143b09d11a77e601679d1591347f044590a5211aae8743f8f44` for the HDF5 file. The ZIP extracts four tables at the repository root and two in `pc_calibration_variCepheidOnly_include2MASS_H/`.
+   Expected SHA-256 values are `5d4e74917e0e9cfe2d08ea3033c46eb52be918c667ec08aff2343d7c79c074f3` for the ZIP and `cdb382decbecd143b09d11a77e601679d1591347f044590a5211aae8743f8f44` for the HDF5 file. The ZIP extracts four tables at the repository root and two in `pc_calibration_variCepheidOnly_include2MASS_H/`.
 
-**To use the catalogue**, extract `catalog-and-supporting-data.zip` into a separate directory. Its `catalog/` folder contains the 2,410-star catalogue in CSV and FITS formats and a column guide. The archive also includes the selection flags, calibration tables, filter curves, fit summaries, and diagnostics. This archive is optional for both fitting commands.
+**To use the catalogue**, extract `catalog-and-supporting-data.zip` into a separate directory. Open the 2,410-star fiducial G23 catalogue in `catalog/` (CSV or FITS). The column guide gives units and posterior statistics. The archive includes parent selection flags, fiducial fit quality, band photometry and extinction estimates, and the passbands. Only the two files listed in step 2 are needed from the data deposit to run either fit.
+
+To check the catalogue against the parent selection, compare all CSV and FITS fields, and verify the archive contents, run:
+
+```sh
+python tools/verify_catalog.py /path/to/extracted-catalogue
+```
 
 ## Licence
 
