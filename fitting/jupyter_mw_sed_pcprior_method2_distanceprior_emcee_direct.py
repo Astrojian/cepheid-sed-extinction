@@ -44,12 +44,11 @@ import pandas as pd
 from tqdm import tqdm
 
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parents[1]
 SCRIPT_DIR = BASE_DIR
 OUT_DIR = SCRIPT_DIR / "sed_pcprior_method2_distanceprior_emcee_direct"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-sys.path.insert(0, str(SCRIPT_DIR))
 import jupyter_all_mw_sed_pcprior_method2_distanceprior as mapbase
 
 

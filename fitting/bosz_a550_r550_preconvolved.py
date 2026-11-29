@@ -53,13 +53,8 @@ def _companion_integrals_task(task):
     return index, d, n
 
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-ASSET_BASE_CANDIDATES = [
-    SCRIPT_DIR,
-    Path(__file__).resolve().parent,
-
-
-]
+SCRIPT_DIR = Path(__file__).resolve().parents[1]
+ASSET_BASE_CANDIDATES = [SCRIPT_DIR]
 
 ALL_BANDS = ["BP", "G", "RP", "J", "H", "K", "W1"]
 JOHNSON_BV_BANDS = ["B", "V"]

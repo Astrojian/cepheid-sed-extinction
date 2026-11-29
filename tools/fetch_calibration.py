@@ -5,7 +5,7 @@ from urllib.request import urlopen
 
 name = "alpha_lyr_stis_012.fits"
 url = "https://ssb.stsci.edu/trds/calspec/" + name
-root = Path(__file__).resolve().parent / "calibration"
+root = Path(__file__).resolve().parents[1] / "calibration"
 root.mkdir(exist_ok=True)
 with urlopen(url, timeout=90) as response:
     content = response.read()

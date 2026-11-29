@@ -41,7 +41,7 @@ if not hasattr(np, "trapz"):
     np.trapz = np.trapezoid
 
 
-BASE = Path(__file__).resolve().parent
+BASE = Path(__file__).resolve().parents[1]
 ASSET_BASE_CANDIDATES = [
     BASE,
 
@@ -277,7 +277,6 @@ def _patch_filter_paths(bosz):
 
 def build_wc2019_preconvolved_cache(overwrite_cache=False):
     """Build or reuse the independent WC2019 pre-convolved BOSZ cache."""
-    sys.path.insert(0, str(BASE))
     bosz = _import_or_reload("bosz_preconvolved_interpolated_fit")
     _patch_filter_paths(bosz)
     asset_base = _asset_base()
@@ -319,7 +318,6 @@ def build_wc2019_preconvolved_cache(overwrite_cache=False):
 def _configure_pcprior_runner(overwrite_cache=False):
     cache_file = build_wc2019_preconvolved_cache(overwrite_cache=overwrite_cache)
 
-    sys.path.insert(0, str(BASE))
     pc = _import_or_reload("jupyter_mw_sed_pcprior_method2_distanceprior_emcee_direct")
     WC2019_OUT_DIR.mkdir(parents=True, exist_ok=True)
 

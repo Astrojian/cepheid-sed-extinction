@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parents[1]
 SUITE_ROOT = BASE_DIR / "outputs" / "paper_fit_suite_PCvariCepheidOnly_include2MASS_H_steps10000"
 PHOTOMETRY_FILE = BASE_DIR / "MW_3640_10band_GBPRPVIJHKW1S36_phase_corrected_Bras2025_RPonly.csv"
 

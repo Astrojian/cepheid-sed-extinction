@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parents[1]
 SUITE_ROOT = BASE_DIR / "outputs" / "paper_fit_suite_PCvariCepheidOnly_include2MASS_H_steps10000"
 FIDUCIAL_DIR = SUITE_ROOT / "production" / "01_fiducial_G23_pc1sigma"
 COMPLETION_ROOT = FIDUCIAL_DIR / "convergence_completion_50tau"

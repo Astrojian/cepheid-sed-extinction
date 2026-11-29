@@ -1,46 +1,71 @@
 # Mapping the Milky Way extinction curve with classical Cepheids
 
-Broadband SED inference for the Galactic Cepheid sample of Huajian Wang, Xiaodian Chen, Shu Wang and Richard I. Anderson. The fiducial model uses BOSZ spectra, the G23 extinction family and a multivariate period–colour (PC) prior. It samples effective temperature, surface gravity, metallicity, monochromatic extinction at 550 nm, the extinction-curve parameter R550, and the logarithm of the radius-to-distance ratio. The catalogue reports uncertainties through posterior quantiles.
+Fit broadband spectral energy distributions of Galactic Cepheids with the method of Huajian Wang, Xiaodian Chen, Shu Wang and Richard I. Anderson. The paper's fiducial fit uses BOSZ spectra, the G23 extinction law and the period–colour (PC) prior.
 
-## Reproduce one star
+## Run the fits
 
-Use Linux with Python 3.12. The complete tested package set is recorded in `environment-linux.txt`. From the top level of this software distribution:
+Complete the [one-time setup](#one-time-setup), then run these commands from the repository root.
 
-1. Download the companion dataset files `tables-and-inputs.zip` and `bosz_r500_G23_A550_R550_preconvolved_ND.h5`. Verify their SHA-256 values against the archive checksum manifest.
-2. Unzip the tables archive in a separate directory. Copy the **contents** of its `inputs/` directory into the software directory, preserving subdirectories. Put the HDF5 file in the same directory as `fit_example.py`.
-3. Run the following commands. The CALSPEC downloader checks the pinned Vega spectrum before saving it.
+**One star (AW Per)**
 
 ```sh
-python3.12 -m venv .venv
-. .venv/bin/activate
-python -m pip install -r environment-linux.txt
-python fetch_calibration.py
-OPENBLAS_NUM_THREADS=1 python fit_example.py --output aw-per
+python fit_example.py --output aw-per
 ```
 
-The example selects AW Per by Gaia DR3 source ID 174489098011145216. It compares a saved draw's log posterior and the model magnitudes at the archived marginal medians, then fits the star using 32 walkers and 10,000 steps. It checks each new marginal median against the original central 68% interval. The random chains can differ between runs. Use a new output directory for each run. Add `--short` for a 600-step functionality check.
+Choose a new output directory. This example fits Gaia DR3 source 174489098011145216 with 32 walkers for 10,000 steps. It checks the model magnitudes and log posterior at archived reference points, then compares the six fitted medians with the original 16–84% intervals. Add `--short` for a 600-step check of the fitting workflow.
 
-## Fit the sample
+**Full sample (fiducial G23 fit)**
 
 ```sh
 python run_paper_fit_suite.py --mode full --branch fiducial_G23_pc1sigma --workers 4
-python complete_fiducial_convergence.py --mode full --workers 4
+python tools/complete_fiducial_convergence.py --mode full --workers 4
 ```
 
-The first command applies the production selection and runs the base and recovery chains. The second continues chains that need longer sampling. The parent photometry table contains 3,640 rows. Use `selection.csv` in the companion dataset to trace the 2,591 selected stars and the 2,410 entries in the final catalogue. Read Gaia DR3 identifiers as strings or 64-bit integers. The catalogue's spatial distances and the distance inputs used to construct a metallicity prior have distinct meanings; see `catalog/columns.csv`.
-
-The suite also implements `G23_pc2sigma`, `G23_noPC`, `G23_fixedLogg2_MH0`, `WC2019_pc1sigma`, and `F19_pc1sigma`. Supply each requested extinction-law cache in the software directory. For WC2019 or F19, download the BOSZ library subset below and build that cache first.
+Run the commands in order. The first applies the paper's selection and runs the initial and recovery chains. The second continues sources requiring longer chains. Set `--workers` to the number of CPU workers available to you. Outputs go under `outputs/paper_fit_suite_PCvariCepheidOnly_include2MASS_H_steps10000/`. For a five-star test of the batch entry point, run:
 
 ```sh
-python fetch_bosz.py
-python bosz_a550_r550_preconvolved.py --law F19 --asset-base . --output-dir .
-python bosz_a550_r550_preconvolved.py --law WC2019 --asset-base . --output-dir .
+python run_paper_fit_suite.py --mode smoke --branch fiducial_G23_pc1sigma --workers 2
 ```
 
-The native G23 grid can also be generated with `--law G23`. The companion dataset provides its computed version. A cache rebuild uses the instrument responses in `inputs/filters` and the 824 selected BOSZ model spectra in `bosz_spectra.txt`. The F19 table belongs to the F19 model; retain it beside the Python files when building that law. The code uses R550 defined by monochromatic extinction at 440 and 550 nm; the native G23 curve parameter is used internally during convolution.
+## One-time setup
+
+1. Use Linux with Python 3.12. Create the environment and fetch the pinned CALSPEC Vega spectrum:
+
+   ```sh
+   python3.12 -m venv .venv
+   . .venv/bin/activate
+   python -m pip install -r environment-linux.txt
+   python tools/fetch_calibration.py
+   export OPENBLAS_NUM_THREADS=1
+   ```
+
+2. Obtain the companion files `tables-and-inputs.zip` and `bosz_r500_G23_A550_R550_preconvolved_ND.h5`. These large data products are distributed separately from the software. Check their SHA-256 values against the data manifest.
+3. Unzip the tables archive in a separate directory. Copy the **contents of its `inputs/` directory** into the repository root, keeping the subdirectories intact. Place the G23 HDF5 file alongside `fit_example.py`.
+
+## What's in the repository
+
+| Location | Purpose |
+| --- | --- |
+| [fit_example.py](fit_example.py) | Single-star example and reference checks |
+| [run_paper_fit_suite.py](run_paper_fit_suite.py) | Batch fits for the fiducial model and appendix comparisons |
+| [fitting/](fitting/) | Internal fitting modules, stellar models and extinction-law calculations |
+| [tools/](tools/) | Convergence follow-up, calibration downloads and catalogue checks |
+| [resources/](resources/) | Reference values for AW Per and the BOSZ spectrum list |
+
+## Appendix fits and catalogue checks
+
+Select a comparison with `--branch`: `G23_pc2sigma`, `G23_noPC`, `G23_fixedLogg2_MH0`, `WC2019_pc1sigma` or `F19_pc1sigma`. The WC2019 and F19 fits each require their own cache. To build these from the 824 spectra listed in [the BOSZ manifest](resources/bosz_spectra.txt), run:
+
+```sh
+python tools/fetch_bosz.py
+python fitting/bosz_a550_r550_preconvolved.py --law F19 --asset-base . --output-dir .
+python fitting/bosz_a550_r550_preconvolved.py --law WC2019 --asset-base . --output-dir .
+```
+
+Keep the distributed F19 table and filter curves in the locations specified in the setup. The same builder accepts `--law G23`. The reported monochromatic extinction parameter uses 440 and 550 nm. The native G23 curve parameter is used internally during convolution.
+
+The parent table contains 3,640 sources. Use `selection.csv` in the companion dataset to trace the 2,591 selected stars and the 2,410 entries in the final catalogue. Preserve Gaia DR3 identifiers as strings or 64-bit integers. Run `python tools/verify_catalog.py path/to/extracted/tables` to compare catalogue formats, source IDs and fiducial posterior quantiles. See `catalog/columns.csv` in the archive for the distinction between the distances used for mapping and those used to construct the metallicity prior.
 
 ## Provenance and licensing
 
-The companion dataset includes input provenance, a column dictionary, branch summaries and machine-readable posterior associations. The MIT license applies to the authors' software. Cite the paper and the original data and model providers in analyses that use those products.
-
-To verify the two catalogue formats, source IDs and fiducial posterior quantiles, run `python verify_catalog.py path/to/extracted/tables`. For upstream catalogue credits and the distinction between input and mapped distances, see the data README and column dictionary.
+The companion dataset documents the input provenance, catalogue columns, branch summaries and posterior associations. The [MIT licence](LICENSE) applies to the authors' software. Cite the paper and the original data and model providers when using these products. The [v1.0.0 release](https://github.com/wanghuajian1999-art/cepheid-sed-extinction/releases/tag/v1.0.0) preserves the original repository layout.

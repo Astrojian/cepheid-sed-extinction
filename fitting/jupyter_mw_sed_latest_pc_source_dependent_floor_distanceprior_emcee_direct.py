@@ -26,8 +26,7 @@ import numpy as np
 import pandas as pd
 
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
+SCRIPT_DIR = Path(__file__).resolve().parents[1]
 
 DEFAULT_OUT_ROOT = SCRIPT_DIR / "outputs" / "sed_latest_source_dependent_floor"
 

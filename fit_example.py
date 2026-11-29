@@ -15,7 +15,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     suite.configure_process_environment()
-    ref = json.loads((suite.BASE_DIR / "example_reference.json").read_text())
+    ref = json.loads((suite.BASE_DIR / "resources" / "example_reference.json").read_text())
     suite.validate_inputs(["G23"])
     runner = suite.load_runner()
     original = emcee.EnsembleSampler.run_mcmc

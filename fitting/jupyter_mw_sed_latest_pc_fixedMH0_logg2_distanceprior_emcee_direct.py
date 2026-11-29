@@ -24,8 +24,7 @@ import numpy as np
 import pandas as pd
 
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
+SCRIPT_DIR = Path(__file__).resolve().parents[1]
 
 import jupyter_mw_sed_latest_pc_loggF_rgcFeH_distanceprior_emcee_direct as latest
 

@@ -36,7 +36,7 @@ from scipy.optimize import least_squares
 from tqdm import tqdm
 
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = Path(__file__).resolve().parents[1]
 BASE_DIR = SCRIPT_DIR.parent
 OUT_DIR = SCRIPT_DIR
 
@@ -52,7 +52,6 @@ FAIL_OUT = SCRIPT_DIR / "MW_3640_SED_PCprior_method2_distanceprior_failures.csv"
 SUMMARY_OUT = SCRIPT_DIR / "MW_3640_SED_PCprior_method2_distanceprior_summary.json"
 PLOT_PREFIX = SCRIPT_DIR / "MW_3640_SED_PCprior_method2_distanceprior"
 
-sys.path.insert(0, str(SCRIPT_DIR))
 import jupyter_10star_sed_w1plz_emcee_fit as sedbase
 import jupyter_10star_joint_sed_color_w1plz_emcee_fit as jointbase
 

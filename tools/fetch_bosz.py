@@ -6,8 +6,8 @@ from shutil import copyfileobj
 
 
 def main():
-    root = Path(__file__).resolve().parent
-    for rel in (root / "bosz_spectra.txt").read_text().splitlines():
+    root = Path(__file__).resolve().parents[1]
+    for rel in (root / "resources" / "bosz_spectra.txt").read_text().splitlines():
         dest = root / rel
         if dest.is_file():
             continue

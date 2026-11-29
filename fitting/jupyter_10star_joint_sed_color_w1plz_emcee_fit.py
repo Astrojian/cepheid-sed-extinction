@@ -54,12 +54,11 @@ from scipy.optimize import least_squares
 from tqdm import tqdm
 
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parents[1]
 OUT_DIR = BASE_DIR
 POST_DIR = OUT_DIR / "joint_sed_color_w1plz_emcee_10star"
 POST_DIR.mkdir(parents=True, exist_ok=True)
 
-sys.path.insert(0, str(OUT_DIR))
 import jupyter_10star_sed_w1plz_emcee_fit as sedbase
 
 

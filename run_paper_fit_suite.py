@@ -30,11 +30,12 @@ import pandas as pd
 
 
 BASE_DIR = Path(__file__).resolve().parent
+FITTING_DIR = BASE_DIR / "fitting"
 FIT_MODULE = "jupyter_mw_sed_latest_pc_dynamic_phase_floor_filtered_distanceprior_emcee_direct"
-FIT_SCRIPT = BASE_DIR / f"{FIT_MODULE}.py"
+FIT_SCRIPT = FITTING_DIR / f"{FIT_MODULE}.py"
 RUNTIME_DEPENDENCY_FILES = (
-    BASE_DIR / "jupyter_mw_sed_latest_pc_source_dependent_floor_filtered_distanceprior_emcee_direct.py",
-    BASE_DIR / "bosz_a550_r550_preconvolved.py",
+    FITTING_DIR / "jupyter_mw_sed_latest_pc_source_dependent_floor_filtered_distanceprior_emcee_direct.py",
+    FITTING_DIR / "bosz_a550_r550_preconvolved.py",
 )
 SUITE_ROOT = (
     BASE_DIR
@@ -315,7 +316,8 @@ def load_runner():
     for module_name in list(sys.modules):
         if module_name.startswith(("jupyter_mw_sed_", "jupyter_all_mw_sed_", "run_latest_calspec012")):
             sys.modules.pop(module_name, None)
-    sys.path.insert(0, str(BASE_DIR))
+    if str(FITTING_DIR) not in sys.path:
+        sys.path.insert(0, str(FITTING_DIR))
     dynamic = importlib.import_module(FIT_MODULE)
     install_runtime_patches(dynamic)
     return dynamic.run_mw_sed_latest_pc_dynamic_phase_floor_filtered_distanceprior_emcee_direct

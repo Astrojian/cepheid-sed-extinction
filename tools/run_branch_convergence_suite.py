@@ -15,8 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-BASE_DIR = Path(__file__).resolve().parent
-WORKER = BASE_DIR / "complete_branch_convergence.py"
+BASE_DIR = Path(__file__).resolve().parents[1]
+WORKER = Path(__file__).with_name("complete_branch_convergence.py")
 STATUS_ROOT = (
     BASE_DIR
     / "outputs"

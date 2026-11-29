@@ -72,7 +72,7 @@ except Exception:
 # Paths and default settings
 # =========================
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parents[1]
 SPEC_BASE_DIR = BASE_DIR / "r500"
 WAVE_FILE = SPEC_BASE_DIR / "m+0.00" / "bosz2024_wave_r500.txt"
 

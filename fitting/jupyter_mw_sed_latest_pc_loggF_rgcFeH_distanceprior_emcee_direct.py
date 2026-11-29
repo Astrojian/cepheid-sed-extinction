@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = Path(__file__).resolve().parents[1]
 
 DEFAULT_PHOT_FILE = SCRIPT_DIR / "MW_3640_10band_GBPRPVIJHKW1S36_phase_corrected_Bras2025_RPonly.csv"
 DEFAULT_OLD_PHOT_FILE = SCRIPT_DIR / "MW_3640_PC_color_excess_from_LMC_PC.csv"
@@ -77,7 +77,6 @@ MAG_CANDIDATES = {
 }
 
 
-sys.path.insert(0, str(SCRIPT_DIR))
 import jupyter_mw_sed_pcprior_method2_distanceprior_emcee_direct as directbase
 
 mapbase = directbase.mapbase

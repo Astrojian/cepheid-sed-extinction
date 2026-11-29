@@ -35,7 +35,7 @@ from scipy.optimize import least_squares
 from tqdm import tqdm
 
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parents[1]
 OUT_DIR = BASE_DIR
 SCRIPT_DIR = OUT_DIR
 POST_DIR = OUT_DIR / "sed_w1plz_emcee_10star"
@@ -89,7 +89,6 @@ KPC_CM = 3.0856775814913673e21
 
 
 def _import_model():
-    sys.path.insert(0, str(SCRIPT_DIR))
     from bosz_preconvolved_interpolated_fit import PreconvolvedBOSZModel
 
     return PreconvolvedBOSZModel
