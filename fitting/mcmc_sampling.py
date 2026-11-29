@@ -1,29 +1,5 @@
 #!/usr/bin/env python3
-"""Direct-emcee MW Cepheid SED fit with intrinsic-color PC prior.
-
-Jupyter usage
--------------
-
-    %run -i "jupyter_mw_sed_pcprior_method2_distanceprior_emcee_direct.py"
-
-    selected, emcee_summary, emcee_samples = run_mw_sed_pcprior_method2_distanceprior_emcee_direct(
-        n_stars=30,
-        quality_mode="primary",
-        nwalkers=32,
-        nsteps=2500,
-        burnin=800,
-        thin=10,
-        random_seed=42,
-        save_samples="diagnostic",
-        make_corner=True,
-        progress=False,
-    )
-
-This script uses the same physical model and inputs as
-``jupyter_all_mw_sed_pcprior_method2_distanceprior.py`` but replaces the
-least-squares/Hessian fit with direct emcee sampling. Walkers are initialized
-from broad physical/prior centers, not from a MAP fit.
-"""
+"""Sample stellar posteriors and handle per-source selection, clipping and outputs."""
 
 from __future__ import annotations
 
@@ -49,7 +25,7 @@ SCRIPT_DIR = BASE_DIR
 OUT_DIR = SCRIPT_DIR / "sed_pcprior_method2_distanceprior_emcee_direct"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-import jupyter_all_mw_sed_pcprior_method2_distanceprior as mapbase
+import fitting.period_colour_model as mapbase
 
 
 PARAM_NAMES = ["Teff", "logg", "MH", "Av", "Rv", "logD", "logR"]
@@ -975,7 +951,3 @@ def run_mw_sed_pcprior_method2_distanceprior_emcee_direct(
         json.dump(runinfo, f, ensure_ascii=False, indent=2)
 
     return selected, emcee_summary, sample_store
-
-
-print("Loaded direct-emcee MW SED + intrinsic-color PC prior + Wang25 distance-prior fitter.")
-print("Call: selected, emcee_summary, emcee_samples = run_mw_sed_pcprior_method2_distanceprior_emcee_direct(...)")

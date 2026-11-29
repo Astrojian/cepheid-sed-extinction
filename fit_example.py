@@ -22,7 +22,7 @@ def main():
     verified = []
 
     def check_reference(sampler, *args, **kwargs):
-        import jupyter_all_mw_sed_pcprior_method2_distanceprior as model_code
+        import fitting.period_colour_model as model_code
         row, model, zps, bands, *_ = sampler.log_prob_fn.args
         if list(bands) == ref["bands"]:
             lp = sampler.log_prob_fn(np.array(ref["draw"]))

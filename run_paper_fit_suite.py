@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Run the six production MCMC configurations used by the Cepheid paper.
-
-The suite is deliberately self-contained at the orchestration layer.  It does
-not edit the historical fitting modules.  Two runtime patches add (1) exact
-Gaia DR3 source selection for recovery runs and (2) autocorrelation diagnostics
-computed from the unthinned post-burn-in chain.
-"""
+"""Run the fiducial G23 MCMC fit, including recovery and convergence diagnostics."""
 
 from __future__ import annotations
 
@@ -31,11 +25,11 @@ import pandas as pd
 
 BASE_DIR = Path(__file__).resolve().parent
 FITTING_DIR = BASE_DIR / "fitting"
-FIT_MODULE = "jupyter_mw_sed_latest_pc_dynamic_phase_floor_filtered_distanceprior_emcee_direct"
+FIT_MODULE = "fiducial"
 FIT_SCRIPT = FITTING_DIR / f"{FIT_MODULE}.py"
 RUNTIME_DEPENDENCY_FILES = (
-    FITTING_DIR / "jupyter_mw_sed_latest_pc_source_dependent_floor_filtered_distanceprior_emcee_direct.py",
-    FITTING_DIR / "bosz_a550_r550_preconvolved.py",
+    FITTING_DIR / "photometric_likelihood.py",
+    FITTING_DIR / "g23_cache.py",
 )
 SUITE_ROOT = (
     BASE_DIR
@@ -51,22 +45,7 @@ DEFAULT_PHOT_FILE = BASE_DIR / "MW_3640_10band_GBPRPVIJHKW1S36_phase_corrected_B
 
 CACHE_FILES = {
     "G23": BASE_DIR / "bosz_r500_G23_A550_R550_preconvolved_ND.h5",
-    "WC2019": BASE_DIR / "bosz_r500_WC2019_A550_R550_preconvolved_ND.h5",
-    "F19": BASE_DIR / "bosz_r500_F19_A550_R550_preconvolved_ND.h5",
 }
-
-OLD_FIDUCIAL_SUMMARY = (
-    BASE_DIR
-    / "outputs"
-    / "sed_latest_dynamic_phase_floor_filtered"
-    / (
-        "variableLoggMH_noVI_dynamicPhaseFloor_filtered_"
-        "GBPRP_plus_3of4_JHKW1_bp20p3_gaiaVar_withMultiF1O-1O2O_"
-        "A550R550_scaleLogRoverDOnly_bandExt512_VegaCALSPEC012_"
-        "iterClip3p0_minBand6_cfga65a9de1b4_run636ce0d74992"
-    )
-    / "summary.csv"
-)
 
 SMOKE_SOURCE_IDS = (
     "2168964501736155776",  # F, six bands
@@ -86,11 +65,6 @@ SMOKE_CHAIN = {"nwalkers": 32, "nsteps": 600, "burnin": 100, "thin": 5}
 
 BRANCHES = (
     {"index": 1, "name": "fiducial_G23_pc1sigma", "law": "G23", "pc_mode": "1sigma", "fix": False},
-    {"index": 2, "name": "G23_pc2sigma", "law": "G23", "pc_mode": "2sigma", "fix": False},
-    {"index": 3, "name": "G23_noPC", "law": "G23", "pc_mode": "none", "fix": False},
-    {"index": 4, "name": "G23_fixedLogg2_MH0", "law": "G23", "pc_mode": "1sigma", "fix": True},
-    {"index": 5, "name": "WC2019_pc1sigma", "law": "WC2019", "pc_mode": "1sigma", "fix": False},
-    {"index": 6, "name": "F19_pc1sigma", "law": "F19", "pc_mode": "1sigma", "fix": False},
 )
 
 ACTIVE_SOURCE_IDS: set[str] | None = None
@@ -290,37 +264,25 @@ def patch_directbase(directbase) -> None:
 def install_runtime_patches(dynamic_module) -> None:
     sfloor = dynamic_module.sfloor
     original_load_modules = sfloor._load_modules
-    original_load_fixed = sfloor._load_fixed_module
 
     def load_modules_patched():
         mapbase, directbase, latest = original_load_modules()
         patch_directbase(directbase)
         return mapbase, directbase, latest
 
-    def load_fixed_patched():
-        fixed = original_load_fixed()
-        original_apply_fixed = fixed._apply_fixed_patches
-
-        def apply_fixed_then_patch(out_dir):
-            original_apply_fixed(out_dir)
-            patch_directbase(fixed.directbase)
-
-        fixed._apply_fixed_patches = apply_fixed_then_patch
-        return fixed
-
     sfloor._load_modules = load_modules_patched
-    sfloor._load_fixed_module = load_fixed_patched
 
 
 def load_runner():
-    for module_name in list(sys.modules):
-        if module_name.startswith(("jupyter_mw_sed_", "jupyter_all_mw_sed_", "run_latest_calspec012")):
-            sys.modules.pop(module_name, None)
-    if str(FITTING_DIR) not in sys.path:
-        sys.path.insert(0, str(FITTING_DIR))
-    dynamic = importlib.import_module(FIT_MODULE)
+    # Reload in dependency order to reset the per-run photometry and sampler hooks.
+    for name in ("period_colour_model", "mcmc_sampling", "stellar_priors",
+                 "photometric_errors", "photometric_likelihood", "fiducial"):
+        module = sys.modules.get(f"fitting.{name}")
+        if module is not None:
+            importlib.reload(module)
+    dynamic = importlib.import_module(f"fitting.{FIT_MODULE}")
     install_runtime_patches(dynamic)
-    return dynamic.run_mw_sed_latest_pc_dynamic_phase_floor_filtered_distanceprior_emcee_direct
+    return dynamic.run_fiducial_fit
 
 
 def common_fit_kwargs(
@@ -623,78 +585,15 @@ def uncertainty(frame: pd.DataFrame, parameter: str) -> pd.Series:
     return 0.5 * (frame[f"{parameter}_err_minus"].astype(float) + frame[f"{parameter}_err_plus"].astype(float))
 
 
-def robust_scatter(values) -> float:
-    values = np.asarray(values, dtype=float)
-    values = values[np.isfinite(values)]
-    if not len(values):
-        return np.nan
-    return float(1.4826 * np.median(np.abs(values - np.median(values))))
-
-
-def build_impact_audit() -> None:
-    production = SUITE_ROOT / "production"
-    summaries = {}
-    for branch in BRANCHES:
-        path = production / f"{branch['index']:02d}_{branch['name']}" / "final_summary.csv"
-        if path.exists():
-            frame = pd.read_csv(path, dtype={"GaiaDR3": str})
-            frame["GaiaDR3"] = frame["GaiaDR3"].map(normalize_id)
-            summaries[branch["name"]] = frame
-    if "fiducial_G23_pc1sigma" not in summaries:
-        return
-
-    fid = summaries["fiducial_G23_pc1sigma"]
-    parameters = [p for p in ("Teff", "logg", "MH", "A550", "R550", "logR_over_D") if f"{p}_p50" in fid]
-    rows = []
+def write_high_precision_sample() -> None:
+    path = SUITE_ROOT / "production" / "01_fiducial_G23_pc1sigma" / "final_summary.csv"
+    fid = pd.read_csv(path, dtype={"GaiaDR3": str})
     common_root = SUITE_ROOT / "impact_audit"
     common_root.mkdir(parents=True, exist_ok=True)
-    for name, other in summaries.items():
-        if name == "fiducial_G23_pc1sigma":
-            continue
-        common = fid.merge(other, on="GaiaDR3", suffixes=("_fid", "_alt"))
-        atomic_csv(common_root / f"common_fiducial_vs_{name}.csv", common)
-        for parameter in parameters:
-            delta = common[f"{parameter}_p50_alt"] - common[f"{parameter}_p50_fid"]
-            sig_fid = 0.5 * (
-                common[f"{parameter}_err_minus_fid"] + common[f"{parameter}_err_plus_fid"]
-            )
-            sig_alt = 0.5 * (
-                common[f"{parameter}_err_minus_alt"] + common[f"{parameter}_err_plus_alt"]
-            )
-            rows.append(
-                {
-                    "comparison": name,
-                    "parameter": parameter,
-                    "n_common": len(common),
-                    "median_alt_minus_fid": float(np.nanmedian(delta)),
-                    "robust_scatter_alt_minus_fid": robust_scatter(delta),
-                    "median_uncertainty_ratio_alt_over_fid": float(np.nanmedian(sig_alt / sig_fid)),
-                }
-            )
-    atomic_csv(common_root / "sensitivity_comparison_statistics.csv", pd.DataFrame(rows))
-
     rerr = uncertainty(fid, "R550")
     high = fid.loc[rerr < 0.1, ["GaiaDR3", "Name", "A550_p50", "R550_p50"]].copy()
     high["sigma_R550"] = rerr.loc[high.index]
     atomic_csv(common_root / "fiducial_high_precision_R550_sample.csv", high)
-
-    if OLD_FIDUCIAL_SUMMARY.exists():
-        old = pd.read_csv(OLD_FIDUCIAL_SUMMARY, dtype={"GaiaDR3": str})
-        old["GaiaDR3"] = old["GaiaDR3"].map(normalize_id)
-        common_old = old.merge(fid, on="GaiaDR3", suffixes=("_old", "_new"))
-        atomic_csv(common_root / "common_old_vs_new_fiducial.csv", common_old)
-        old_rows = []
-        for parameter in parameters:
-            delta = common_old[f"{parameter}_p50_new"] - common_old[f"{parameter}_p50_old"]
-            old_rows.append(
-                {
-                    "parameter": parameter,
-                    "n_common": len(common_old),
-                    "median_new_minus_old": float(np.nanmedian(delta)),
-                    "robust_scatter_new_minus_old": robust_scatter(delta),
-                }
-            )
-        atomic_csv(common_root / "new_vs_old_fiducial_statistics.csv", pd.DataFrame(old_rows))
 
 
 def write_suite_status(results: list[dict], current=None, error=None) -> None:
@@ -780,7 +679,7 @@ def run_suite(mode: str, n_workers: int, branch_names: set[str] | None = None) -
             write_suite_status(results, error=failure["error"])
             raise
     if mode == "full":
-        build_impact_audit()
+        write_high_precision_sample()
     write_suite_status(results)
 
 

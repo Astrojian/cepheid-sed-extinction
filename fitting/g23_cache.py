@@ -74,9 +74,6 @@ JOHNSON_BV_FILTER_FILENAMES = {
 
 LAW_NATIVE_RANGES = {
     "G23": (2.3, 5.6),
-    "WC2019": (2.302, 5.582),
-    "F19": (2.0, 6.0),
-    "F99": (2.0, 6.0),
 }
 
 DEFAULT_CACHE_FILES = {
@@ -106,9 +103,6 @@ def _law_name(value) -> str:
     key = str(value).strip().upper().replace("-", "").replace("_", "")
     aliases = {
         "G23": "G23", "GORDON23": "G23", "GORDON2023": "G23",
-        "WC19": "WC2019", "WC2019": "WC2019", "WANGCHEN2019": "WC2019",
-        "F19": "F19", "FITZPATRICK19": "F19", "FITZPATRICK2019": "F19",
-        "F99": "F99", "FITZPATRICK99": "F99", "FITZPATRICK1999": "F99",
     }
     if key not in aliases:
         raise ValueError(f"Unknown extinction law {value!r}; choose from {sorted(LAW_NATIVE_RANGES)}")
@@ -116,19 +110,7 @@ def _law_name(value) -> str:
 
 
 def _law_factory(law: str, native_shape: float):
-    law = _law_name(law)
-    if law == "WC2019":
-        from jupyter_mw_sed_pcprior_WC2019_method2_distanceprior_emcee_direct import WC2019
-
-        return WC2019(Rv=float(native_shape))
-    if law == "F19":
-        from jupyter_mw_sed_pcprior_F19_method2_distanceprior_emcee_direct import F19
-
-        return F19(Rv=float(native_shape))
-    if law == "F99":
-        from jupyter_mw_sed_pcprior_F99_method2_distanceprior_emcee_direct import F99
-
-        return F99(Rv=float(native_shape))
+    _law_name(law)
     from dust_extinction.parameter_averages import G23
 
     return G23(Rv=float(native_shape))
@@ -142,10 +124,7 @@ def _evaluate_law(law: str, native_shape: float, wavelength_micron) -> np.ndarra
 
 def _evaluate_model(law: str, model, wavelength_micron) -> np.ndarray:
     wavelength_micron = np.asarray(wavelength_micron, dtype=float)
-    if _law_name(law) in {"WC2019", "F19", "F99"}:
-        value = model((1.0 / wavelength_micron) / u.micron)
-    else:
-        value = model(wavelength_micron * u.micron)
+    value = model(wavelength_micron * u.micron)
     return np.asarray(value, dtype=np.float64)
 
 
@@ -249,7 +228,7 @@ def _load_johnson_bv_filters(asset_base: Path):
 
 
 def _scan_spectra(asset_base: Path):
-    from bosz_preconvolved_interpolated_fit import scan_bosz_spectra
+    from fitting.bosz_grid import scan_bosz_spectra
 
     return scan_bosz_spectra(spec_base_dir=asset_base / "r500")
 
@@ -440,11 +419,7 @@ def build_native_a550_r550_cache(
             h5.attrs["R550_blue_reference_nm"] = 440.0
             h5.attrs["R550_red_reference_nm"] = 550.0
             h5.attrs["law_native_shape_parameter"] = "Rv used only during cache construction"
-            h5.attrs["extinction_law_implementation"] = (
-                "dust_extinction.parameter_averages.G23"
-                if law == "G23"
-                else f"jupyter_mw_sed_pcprior_{law}_method2_distanceprior_emcee_direct.{law}"
-            )
+            h5.attrs["extinction_law_implementation"] = "dust_extinction.parameter_averages.G23"
             h5.attrs["software_versions_json"] = json.dumps(versions, sort_keys=True)
             h5.attrs["filter_counting_json"] = json.dumps(
                 {band: ("photon" if FILTER_FILENAMES[band][1] else "energy") for band in ALL_BANDS},
@@ -490,7 +465,7 @@ def build_native_a550_r550_cache(
     return cache_file
 
 
-def build_all_native_a550_r550_caches(laws=("G23", "WC2019", "F19", "F99"), **kwargs):
+def build_all_native_a550_r550_caches(laws=("G23",), **kwargs):
     return {law: build_native_a550_r550_cache(law=law, **kwargs) for law in laws}
 
 

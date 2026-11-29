@@ -1,22 +1,5 @@
 #!/usr/bin/env python3
-"""Filtered latest MW pure-photometry SED fitter with dynamic phase floors.
-
-This wrapper reuses
-``jupyter_mw_sed_latest_pc_source_dependent_floor_filtered_distanceprior_emcee_direct``
-for the SED model, quality filters, missing-Wang25 handling, and residual
-diagnostics, but replaces the fixed JHKW1 source floors by a Skowron-style
-phase-error model.
-
-JHK single-epoch amplitudes are estimated from Gaia RP amplitudes:
-
-    A_X = (A_X / A_I) * (A_I / A_RP) * A_RP
-
-with ``A_I/A_RP = 0.95`` by default.  Single-mode F Bras2025+RP
-phase-corrected JHK magnitudes use fixed residual floors, and literature
-intensity-mean JHK magnitudes receive no extra floor.  W1 amplitudes use the
-LMC-calibrated conversion from the historical ``A_W1 = 0.32 A_BP`` relation to
-``A_W1 = 0.535 A_RP`` by default.
-"""
+"""Run the fiducial G23 fit with phase-dependent photometric uncertainties."""
 
 from __future__ import annotations
 
@@ -34,12 +17,7 @@ import pandas as pd
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
 
-import jupyter_mw_sed_latest_pc_source_dependent_floor_filtered_distanceprior_emcee_direct as ffloor
-from compute_band_extinction_from_saved_posteriors import (
-    compute_band_extinction_from_saved_posteriors,
-)
-
-
+import fitting.photometric_likelihood as ffloor
 sfloor = ffloor.sfloor
 
 DEFAULT_OUT_ROOT = SCRIPT_DIR / "outputs" / "sed_latest_dynamic_phase_floor_filtered"
@@ -831,7 +809,7 @@ def _rewrite_outputs_with_dynamic_metadata(out_dir, selected, summary, residual_
         json.dump(runinfo, f, ensure_ascii=False, indent=2)
 
 
-def run_mw_sed_latest_pc_dynamic_phase_floor_filtered_distanceprior_emcee_direct(
+def run_fiducial_fit(
     n_stars=30,
     quality_mode=NEW_QUALITY_MODE,
     bp_max=20.3,
@@ -1010,7 +988,7 @@ def run_mw_sed_latest_pc_dynamic_phase_floor_filtered_distanceprior_emcee_direct
 
     try:
         selected, summary, samples, residual_summary = (
-            ffloor.run_mw_sed_latest_pc_source_dependent_floor_filtered_distanceprior_emcee_direct(
+            ffloor.fit_selected_photometry(
             n_stars=n_stars,
             quality_mode=quality_mode,
             bp_max=bp_max,
@@ -1095,10 +1073,3 @@ def run_mw_sed_latest_pc_dynamic_phase_floor_filtered_distanceprior_emcee_direct
         if cleanup_incomplete_run:
             shutil.rmtree(out_dir, ignore_errors=True)
         raise
-
-
-print("Loaded filtered latest MW pure-photometry SED fitter with dynamic Skowron-style phase floors.")
-print(
-    "Call: selected, summary, samples, residual_summary = "
-    "run_mw_sed_latest_pc_dynamic_phase_floor_filtered_distanceprior_emcee_direct(...)"
-)

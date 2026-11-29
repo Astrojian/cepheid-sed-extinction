@@ -1,25 +1,5 @@
 #!/usr/bin/env python3
-"""MW Cepheid SED magnitude fit with intrinsic-color PC prior and Wang25 distance prior.
-
-Jupyter usage
--------------
-
-    %run -i "jupyter_all_mw_sed_pcprior_method2_distanceprior.py"
-
-    df_fit, residuals_long, summary = run_all_mw_sed_pcprior_method2_distanceprior(
-        max_stars=20,          # None = all available rows
-        quality_mode="all",    # "primary", "secondary", "all"
-        overwrite=True,
-        make_plots=True,
-    )
-
-This implements method 2:
-  - observational likelihood is only broad-band apparent magnitudes;
-  - LMC PC information is used as a prior on model intrinsic colors
-    C_syn(X-RP | Teff, logg, [M/H]);
-  - Wang25 <d>/<d_error> is used as a distance prior;
-  - no extra magnitude floor is added here.
-"""
+"""Model SED magnitudes and intrinsic colours with the calibrated period–colour prior."""
 
 from __future__ import annotations
 
@@ -52,8 +32,7 @@ FAIL_OUT = SCRIPT_DIR / "MW_3640_SED_PCprior_method2_distanceprior_failures.csv"
 SUMMARY_OUT = SCRIPT_DIR / "MW_3640_SED_PCprior_method2_distanceprior_summary.json"
 PLOT_PREFIX = SCRIPT_DIR / "MW_3640_SED_PCprior_method2_distanceprior"
 
-import jupyter_10star_sed_w1plz_emcee_fit as sedbase
-import jupyter_10star_joint_sed_color_w1plz_emcee_fit as jointbase
+import fitting.band_photometry as sedbase
 
 
 BANDS_ALL = ["BP", "G", "RP", "J", "H", "K", "W1"]
@@ -294,7 +273,7 @@ def stable_whiten(delta: np.ndarray, cov: np.ndarray):
 
 def intrinsic_color_syn(theta, model, zps, color_bands):
     teff, logg, mh, _av, _rv, _logd, _logr = theta
-    d = jointbase.band_d_interpolated(model, teff, logg, mh)
+    d = sedbase.band_d_interpolated(model, teff, logg, mh)
     rp_i = model.band_index["RP"]
     m_rp0 = -2.5 * np.log10(d[rp_i]) + zps["RP"]
     colors = []
@@ -739,7 +718,3 @@ def run_all_mw_sed_pcprior_method2_distanceprior(
             json.dump(summary, f, ensure_ascii=False, indent=2)
 
     return df_fit, residuals_long, summary
-
-
-print("Loaded MW all-sample SED + intrinsic-color PC prior + Wang25 <d> distance-prior fitter.")
-print("Call: df_fit, residuals_long, summary = run_all_mw_sed_pcprior_method2_distanceprior(...)")

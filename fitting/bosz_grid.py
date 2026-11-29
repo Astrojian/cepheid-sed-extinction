@@ -29,7 +29,7 @@ bandpass convolution, but it avoids writing many interpolated spectra.
 
 Usage in a notebook
 -------------------
-    from bosz_preconvolved_interpolated_fit import *
+    from fitting.bosz_grid import *
 
     build_preconvolved_cache()
     model = PreconvolvedBOSZModel()
@@ -58,8 +58,6 @@ from scipy.optimize import least_squares
 from scipy.spatial import Delaunay
 from tqdm import tqdm
 
-# If you want to use your own WC2019/WC2024 class, define/import it before
-# calling build_preconvolved_cache and pass ExtLaw=WC2019.
 try:
     from dust_extinction.parameter_averages import G23
 

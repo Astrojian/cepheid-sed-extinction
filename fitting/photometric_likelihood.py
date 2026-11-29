@@ -1,16 +1,5 @@
 #!/usr/bin/env python3
-"""Filtered latest MW pure-photometry SED fitter with source-dependent floors.
-
-This wrapper extends
-``jupyter_mw_sed_latest_pc_source_dependent_floor_distanceprior_emcee_direct.py``
-with source/band quality filters and a missing-Wang25 fallback:
-
-* BP/G/RP can be restricted by BP magnitude and Gaia source type.
-* JHK 2MASS-based measurements are filtered per band by ph_qual and cc_flg.
-* AllWISE/WISE-AllSky W1 profile-fit measurements are filtered by W1 quality.
-* Sources without Wang25 distances are allowed; they use no distance prior and
-  a solar metallicity prior center, [M/H]=0.
-"""
+"""Apply photometric selection and evaluate the six-parameter SED likelihood."""
 
 from __future__ import annotations
 
@@ -27,7 +16,7 @@ import pandas as pd
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1]
 
-import jupyter_mw_sed_latest_pc_source_dependent_floor_distanceprior_emcee_direct as sfloor
+import fitting.photometric_errors as sfloor
 
 
 DEFAULT_OUT_ROOT = SCRIPT_DIR / "outputs" / "sed_latest_source_dependent_floor_filtered"
@@ -38,29 +27,14 @@ NEW_QUALITY_MODE = "GBPRP_plus_3of4_JHKW1"
 DEFAULT_EXTINCTION_LAW = "G23"
 DEFAULT_EXTINCTION_LAW_CACHE_MAP = {
     "G23": SCRIPT_DIR / "bosz_r500_msmp_a0_c0_v4_Rv2p3_5p6_preconvolved_ND.h5",
-    "WC2019": SCRIPT_DIR / "bosz_r500_msmp_a0_c0_v4_Rv2p3_5p6_WC2019_preconvolved_ND.h5",
-    "F19": SCRIPT_DIR / "bosz_r500_msmp_a0_c0_v4_Rv2p3_5p6_F19_preconvolved_ND.h5",
-    "F99": SCRIPT_DIR / "bosz_r500_msmp_a0_c0_v4_Rv2p0_6p0_F99_preconvolved_ND.h5",
 }
 DEFAULT_A550_R550_CACHE_MAP = {
     "G23": SCRIPT_DIR / "bosz_r500_G23_A550_R550_preconvolved_ND.h5",
-    "WC2019": SCRIPT_DIR / "bosz_r500_WC2019_A550_R550_preconvolved_ND.h5",
-    "F19": SCRIPT_DIR / "bosz_r500_F19_A550_R550_preconvolved_ND.h5",
-    "F99": SCRIPT_DIR / "bosz_r500_F99_A550_R550_preconvolved_ND.h5",
 }
 EXTINCTION_LAW_ALIASES = {
     "G23": "G23",
     "GORDON23": "G23",
     "GORDON2023": "G23",
-    "WC19": "WC2019",
-    "WC2019": "WC2019",
-    "WANGCHEN2019": "WC2019",
-    "F19": "F19",
-    "FITZPATRICK19": "F19",
-    "FITZPATRICK2019": "F19",
-    "F99": "F99",
-    "FITZPATRICK99": "F99",
-    "FITZPATRICK1999": "F99",
 }
 
 ORIGINAL_BAND_VALUE = None
@@ -250,7 +224,7 @@ def _resolve_extinction_cache_file(
         raise ValueError(f"extinction_law={law!r} has no cache path in extinction_law_cache_map")
     path = Path(cache_map[law])
     if not path.exists() and uses_native_cache and build_native_cache_if_missing:
-        from bosz_a550_r550_preconvolved import build_native_a550_r550_cache
+        from fitting.g23_cache import build_native_a550_r550_cache
 
         kwargs = {} if native_cache_build_kwargs is None else dict(native_cache_build_kwargs)
         forbidden = {"law", "cache_file", "overwrite"}.intersection(kwargs)
@@ -300,39 +274,9 @@ def _as_allowed_tuple(values):
 
 
 def _resolve_pc_prior_config(pc_prior_mode="1sigma", pc_prior_scale=None):
-    """Return (enabled, sigma_multiplier, normalized_mode)."""
-    if pc_prior_scale is not None:
-        scale = float(pc_prior_scale)
-        if not np.isfinite(scale) or scale <= 0:
-            raise ValueError("pc_prior_scale must be a positive finite number")
-        return True, scale, f"{scale:g}sigma"
-
-    mode = str(pc_prior_mode).strip().lower().replace("_", "").replace("-", "")
-    aliases = {
-        "none": "none",
-        "off": "none",
-        "false": "none",
-        "nopc": "none",
-        "nopr": "none",
-        "1": "1sigma",
-        "1sigma": "1sigma",
-        "sigma1": "1sigma",
-        "onesigma": "1sigma",
-        "2": "2sigma",
-        "2sigma": "2sigma",
-        "sigma2": "2sigma",
-        "twosigma": "2sigma",
-    }
-    norm = aliases.get(mode)
-    if norm is None:
-        raise ValueError("pc_prior_mode must be one of 'none', '1sigma', '2sigma', or set pc_prior_scale")
-    if norm == "none":
-        return False, np.inf, "none"
-    if norm == "1sigma":
-        return True, 1.0, "1sigma"
-    if norm == "2sigma":
-        return True, 2.0, "2sigma"
-    raise RuntimeError(f"unhandled pc_prior_mode={pc_prior_mode!r}")
+    if pc_prior_mode != "1sigma" or pc_prior_scale not in (None, 1.0):
+        raise ValueError("The fiducial fit uses the calibrated 1-sigma PC prior.")
+    return True, 1.0, "1sigma"
 
 
 def _set_active_pc_prior_config(pc_prior_mode="1sigma", pc_prior_scale=None):
@@ -351,20 +295,8 @@ def _pc_prior_slug(pc_prior_mode="1sigma", pc_prior_scale=None) -> str:
 
 
 def _patch_pc_prior_strength(latest_module, mapbase=None):
-    """Patch latest PC residuals to allow no-PC or wider-sigma PC priors."""
-    if not hasattr(latest_module, "_pc_prior_residuals_latest_unscaled"):
-        latest_module._pc_prior_residuals_latest_unscaled = latest_module.pc_prior_residuals_latest
-    original_pc = latest_module._pc_prior_residuals_latest_unscaled
-
-    def pc_prior_residuals_latest_scaled(theta, model, zps, pc_prior, pc_cov):
-        if not ACTIVE_PC_PRIOR_ENABLED:
-            return np.zeros(0, dtype=float), "pc_prior_disabled"
-        cov = np.asarray(pc_cov, dtype=float) * (float(ACTIVE_PC_PRIOR_SCALE) ** 2)
-        return original_pc(theta, model, zps, pc_prior, cov)
-
-    latest_module.pc_prior_residuals_latest = pc_prior_residuals_latest_scaled
     if mapbase is not None:
-        mapbase.pc_prior_residuals = pc_prior_residuals_latest_scaled
+        mapbase.pc_prior_residuals = latest_module.pc_prior_residuals_latest
 
 
 def _has_valid_distance(row) -> bool:
@@ -720,7 +652,7 @@ def _patch_native_a550_r550_logroverd_only(
 ):
     """Install a native-cache likelihood sampled in A550/R550 or Av/Rv."""
     from collections import OrderedDict
-    from bosz_a550_r550_preconvolved import PreconvolvedBOSZModel, _evaluate_law
+    from fitting.g23_cache import PreconvolvedBOSZModel, _evaluate_law
     from scipy.interpolate import PchipInterpolator
 
     global ACTIVE_EXTINCTION_PARAMETERIZATION
@@ -2000,7 +1932,7 @@ def _config_slug(
     return "_".join(parts)
 
 
-def run_mw_sed_latest_pc_source_dependent_floor_filtered_distanceprior_emcee_direct(
+def fit_selected_photometry(
     n_stars=30,
     quality_mode=NEW_QUALITY_MODE,
     bp_max=20.3,
@@ -2137,44 +2069,24 @@ def run_mw_sed_latest_pc_source_dependent_floor_filtered_distanceprior_emcee_dir
     out_dir = Path(out_dir) if out_dir is not None else Path(out_root) / config_slug
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    if fix_logg_mh and extinction_parameterization not in NATIVE_EXTINCTION_PARAMETERIZATIONS:
-        fixed_module = sfloor._load_fixed_module()
-        latest_module = fixed_module.latest
-        directbase = fixed_module.directbase
-        mapbase = fixed_module.mapbase
-        sfloor._set_pc_colors(latest_module, use_vi_pc_prior)
-        latest_module._apply_latest_patches(
-            out_dir=out_dir,
-            phot_file=phot_file or latest_module.DEFAULT_PHOT_FILE,
-            wang25_file=wang25_file or latest_module.DEFAULT_WANG25_FILE,
-            old_phot_file=old_phot_file or latest_module.DEFAULT_OLD_PHOT_FILE,
-            zp_file=zp_file or latest_module.DEFAULT_ZP_FILE,
-            cache_file=resolved_cache_file,
-            vi_cache_file=vi_cache_file or latest_module.DEFAULT_VI_CACHE_FILE,
-            pc_coeff_file=pc_coeff_file or latest_module.DEFAULT_PC_COEFF_FILE,
-            pc_cov_file=pc_cov_file or latest_module.DEFAULT_PC_COV_FILE,
-        )
-        fixed_module._apply_fixed_patches(out_dir)
-        directbase = fixed_module.directbase
-        mapbase = fixed_module.mapbase
-        _patch_pc_prior_strength(latest_module, mapbase)
-    else:
-        _mapbase0, _directbase0, latest_module = sfloor._load_modules()
-        directbase = latest_module.directbase
-        mapbase = latest_module.mapbase
-        sfloor._set_pc_colors(latest_module, use_vi_pc_prior)
-        latest_module._apply_latest_patches(
-            out_dir=out_dir,
-            phot_file=phot_file or latest_module.DEFAULT_PHOT_FILE,
-            wang25_file=wang25_file or latest_module.DEFAULT_WANG25_FILE,
-            old_phot_file=old_phot_file or latest_module.DEFAULT_OLD_PHOT_FILE,
-            zp_file=zp_file or latest_module.DEFAULT_ZP_FILE,
-            cache_file=resolved_cache_file,
-            vi_cache_file=vi_cache_file or latest_module.DEFAULT_VI_CACHE_FILE,
-            pc_coeff_file=pc_coeff_file or latest_module.DEFAULT_PC_COEFF_FILE,
-            pc_cov_file=pc_cov_file or latest_module.DEFAULT_PC_COV_FILE,
-        )
-        _patch_pc_prior_strength(latest_module, mapbase)
+    if fix_logg_mh:
+        raise ValueError("The fiducial fit samples both log g and metallicity.")
+    _mapbase0, _directbase0, latest_module = sfloor._load_modules()
+    directbase = latest_module.directbase
+    mapbase = latest_module.mapbase
+    sfloor._set_pc_colors(latest_module, use_vi_pc_prior)
+    latest_module._apply_latest_patches(
+        out_dir=out_dir,
+        phot_file=phot_file or latest_module.DEFAULT_PHOT_FILE,
+        wang25_file=wang25_file or latest_module.DEFAULT_WANG25_FILE,
+        old_phot_file=old_phot_file or latest_module.DEFAULT_OLD_PHOT_FILE,
+        zp_file=zp_file or latest_module.DEFAULT_ZP_FILE,
+        cache_file=resolved_cache_file,
+        vi_cache_file=vi_cache_file or latest_module.DEFAULT_VI_CACHE_FILE,
+        pc_coeff_file=pc_coeff_file or latest_module.DEFAULT_PC_COEFF_FILE,
+        pc_cov_file=pc_cov_file or latest_module.DEFAULT_PC_COV_FILE,
+    )
+    _patch_pc_prior_strength(latest_module, mapbase)
 
     _patch_filtered_behavior(latest_module, directbase, mapbase, fix_logg_mh=fix_logg_mh)
     _patch_missing_distance_initializer(directbase)
@@ -2421,10 +2333,3 @@ def run_mw_sed_latest_pc_source_dependent_floor_filtered_distanceprior_emcee_dir
     }
     sfloor._write_standard_outputs(out_dir, selected, summary, runinfo, directbase.FAIL_OUT)
     return selected, summary, samples, residual_summary
-
-
-print("Loaded filtered latest MW pure-photometry SED fitter with source-dependent floors.")
-print(
-    "Call: selected, summary, samples, residual_summary = "
-    "run_mw_sed_latest_pc_source_dependent_floor_filtered_distanceprior_emcee_direct(...)"
-)

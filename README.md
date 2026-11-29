@@ -17,15 +17,17 @@ Choose a new output directory. This example fits Gaia DR3 source 174489098011145
 **Full sample (fiducial G23 fit)**
 
 ```sh
-python run_paper_fit_suite.py --mode full --branch fiducial_G23_pc1sigma --workers 4
+python run_paper_fit_suite.py --mode full --workers 4
 python tools/complete_fiducial_convergence.py --mode full --workers 4
 ```
 
 Run the commands in order. The first applies the paper's selection and runs the initial and recovery chains. The second continues sources requiring longer chains. Set `--workers` to the number of CPU workers available to you. Outputs go under `outputs/paper_fit_suite_PCvariCepheidOnly_include2MASS_H_steps10000/`. For a five-star test of the batch entry point, run:
 
 ```sh
-python run_paper_fit_suite.py --mode smoke --branch fiducial_G23_pc1sigma --workers 2
+python run_paper_fit_suite.py --mode smoke --workers 2
 ```
+
+The [fiducial fitter](fitting/fiducial.py) applies the [photometric likelihood](fitting/photometric_likelihood.py) and [stellar priors](fitting/stellar_priors.py). To inspect options for rebuilding the G23 cache, run `python -m fitting.g23_cache --help`.
 
 ## One-time setup
 

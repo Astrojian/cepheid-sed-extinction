@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""Latest MW pure-photometry SED fit: no-quality LMC PC + loggF + RGC Fe prior.
-
-This is a wrapper around the existing direct-emcee seven-band SED fitter.  It
-keeps the old fitter intact, but replaces the scientific priors at runtime:
-
-* PC prior: latest LMC ``temperature_six`` no-quality photometry version
-  (finite values + 3 sigma clipping only), using BP-RP, RP-J, RP-H, RP-K, V-I.
-* logg prior: flux-weighted gravity relation.
-* metallicity prior: C-MetaLL Fe gradient as a function of R_GC, sigma=0.11 dex.
-
-The main SED likelihood remains BP,G,RP,J,H,K,W1.  V and I are only used for
-the synthetic V-I PC prior.
-"""
+"""Stellar gravity and Galactic metallicity priors for classical Cepheids."""
 
 from __future__ import annotations
 
@@ -77,7 +65,7 @@ MAG_CANDIDATES = {
 }
 
 
-import jupyter_mw_sed_pcprior_method2_distanceprior_emcee_direct as directbase
+import fitting.mcmc_sampling as directbase
 
 mapbase = directbase.mapbase
 VI_MODEL = None
@@ -724,7 +712,3 @@ def run_mw_sed_latest_pc_loggF_rgcFeH_distanceprior_emcee_direct(
         json.dump(runinfo, f, ensure_ascii=False, indent=2)
 
     return selected, summary, samples
-
-
-print("Loaded latest MW pure-photometry SED fitter: no-quality LMC PC + loggF + RGC Fe prior.")
-print("Call: selected, latest_summary, latest_samples = run_mw_sed_latest_pc_loggF_rgcFeH_distanceprior_emcee_direct(...)")

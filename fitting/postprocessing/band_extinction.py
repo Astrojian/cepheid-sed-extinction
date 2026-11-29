@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
-from bosz_a550_r550_preconvolved import (
+from fitting.g23_cache import (
     DEFAULT_JOHNSON_BV_CACHE_FILES,
     PreconvolvedBOSZModel,
     build_johnson_bv_companion_cache,

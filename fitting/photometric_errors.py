@@ -1,17 +1,5 @@
 #!/usr/bin/env python3
-"""Latest MW pure-photometry SED fitter with fixed source-dependent floors.
-
-This wrapper is based on
-``jupyter_mw_sed_latest_pc_flexible_config_distanceprior_emcee_direct.py``.
-It keeps the same SED model, PC prior, distance prior, optional logg/MH
-configuration, and emcee driver, but replaces the catalog magnitude errors in
-the seven-band SED likelihood by
-
-    sigma_eff^2 = sigma_cat^2 + sigma_floor^2
-
-where ``sigma_floor`` is fixed from the band and photometry source.  The floor
-is not sampled by MCMC.
-"""
+"""Photometric error floors by passband and measurement source."""
 
 from __future__ import annotations
 
@@ -71,22 +59,14 @@ def _pc_color_defs(use_vi_pc_prior: bool):
 
 
 def _load_modules():
-    import jupyter_all_mw_sed_pcprior_method2_distanceprior as mapbase_module
-    import jupyter_mw_sed_pcprior_method2_distanceprior_emcee_direct as directbase_module
-    import jupyter_mw_sed_latest_pc_loggF_rgcFeH_distanceprior_emcee_direct as latest_module
+    import fitting.period_colour_model as mapbase_module
+    import fitting.mcmc_sampling as directbase_module
+    import fitting.stellar_priors as latest_module
 
     mapbase_module = importlib.reload(mapbase_module)
     directbase_module = importlib.reload(directbase_module)
     latest_module = importlib.reload(latest_module)
     return mapbase_module, directbase_module, latest_module
-
-
-def _load_fixed_module():
-    import jupyter_mw_sed_latest_pc_fixedMH0_logg2_distanceprior_emcee_direct as fixed_module
-
-    fixed_module = importlib.reload(fixed_module)
-    fixed_module._reset_base_modules()
-    return fixed_module
 
 
 def _set_pc_colors(latest_module, use_vi_pc_prior: bool):
@@ -304,155 +284,3 @@ def _write_standard_outputs(out_dir: Path, selected: pd.DataFrame, summary: pd.D
         pd.DataFrame().to_csv(out_dir / "failures.csv", index=False)
     with open(out_dir / "runinfo.json", "w", encoding="utf-8") as f:
         json.dump(runinfo, f, ensure_ascii=False, indent=2)
-
-
-def run_mw_sed_latest_pc_source_dependent_floor_distanceprior_emcee_direct(
-    n_stars=30,
-    quality_mode="primary",
-    fix_logg_mh=False,
-    fixed_logg=2.0,
-    fixed_mh=0.0,
-    use_vi_pc_prior=False,
-    use_source_dependent_floor=True,
-    floor_config=None,
-    pc_coeff_file=None,
-    pc_cov_file=None,
-    phot_file=None,
-    wang25_file=None,
-    old_phot_file=None,
-    zp_file=None,
-    cache_file=None,
-    vi_cache_file=None,
-    out_root=DEFAULT_OUT_ROOT,
-    out_dir=None,
-    nwalkers=32,
-    nsteps=2500,
-    burnin=800,
-    thin=10,
-    random_seed=42,
-    save_samples="diagnostic",
-    make_corner=True,
-    make_plots=True,
-    progress=False,
-    n_workers=1,
-    resume=False,
-):
-    """Run latest pure-photometry SED fitting with fixed source-dependent floors."""
-    fix_logg_mh = bool(fix_logg_mh)
-    use_vi_pc_prior = bool(use_vi_pc_prior)
-    out_dir = Path(out_dir) if out_dir is not None else Path(out_root) / _config_slug(fix_logg_mh, use_vi_pc_prior)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    if fix_logg_mh:
-        fixed_module = _load_fixed_module()
-        latest_module = fixed_module.latest
-        directbase = fixed_module.directbase
-        mapbase = fixed_module.mapbase
-        _set_pc_colors(latest_module, use_vi_pc_prior)
-        latest_module._apply_latest_patches(
-            out_dir=out_dir,
-            phot_file=phot_file or latest_module.DEFAULT_PHOT_FILE,
-            wang25_file=wang25_file or latest_module.DEFAULT_WANG25_FILE,
-            old_phot_file=old_phot_file or latest_module.DEFAULT_OLD_PHOT_FILE,
-            zp_file=zp_file or latest_module.DEFAULT_ZP_FILE,
-            cache_file=cache_file or latest_module.DEFAULT_CACHE_FILE,
-            vi_cache_file=vi_cache_file or latest_module.DEFAULT_VI_CACHE_FILE,
-            pc_coeff_file=pc_coeff_file or latest_module.DEFAULT_PC_COEFF_FILE,
-            pc_cov_file=pc_cov_file or latest_module.DEFAULT_PC_COV_FILE,
-        )
-        fixed_module._apply_fixed_patches(out_dir)
-        directbase = fixed_module.directbase
-        mapbase = fixed_module.mapbase
-    else:
-        _mapbase0, _directbase0, latest_module = _load_modules()
-        directbase = latest_module.directbase
-        mapbase = latest_module.mapbase
-        _set_pc_colors(latest_module, use_vi_pc_prior)
-        latest_module._apply_latest_patches(
-            out_dir=out_dir,
-            phot_file=phot_file or latest_module.DEFAULT_PHOT_FILE,
-            wang25_file=wang25_file or latest_module.DEFAULT_WANG25_FILE,
-            old_phot_file=old_phot_file or latest_module.DEFAULT_OLD_PHOT_FILE,
-            zp_file=zp_file or latest_module.DEFAULT_ZP_FILE,
-            cache_file=cache_file or latest_module.DEFAULT_CACHE_FILE,
-            vi_cache_file=vi_cache_file or latest_module.DEFAULT_VI_CACHE_FILE,
-            pc_coeff_file=pc_coeff_file or latest_module.DEFAULT_PC_COEFF_FILE,
-            pc_cov_file=pc_cov_file or latest_module.DEFAULT_PC_COV_FILE,
-        )
-
-    _apply_source_floor_patches(
-        directbase=directbase,
-        mapbase=mapbase,
-        out_dir=out_dir,
-        use_source_dependent_floor=use_source_dependent_floor,
-        floor_config=floor_config,
-    )
-
-    selected, summary, samples = directbase.run_mw_sed_pcprior_method2_distanceprior_emcee_direct(
-        n_stars=n_stars,
-        quality_mode=quality_mode,
-        nwalkers=nwalkers,
-        nsteps=nsteps,
-        burnin=burnin,
-        thin=thin,
-        random_seed=random_seed,
-        save_samples=save_samples,
-        make_corner=make_corner,
-        progress=progress,
-        n_workers=n_workers,
-    )
-
-    if len(summary) > 0:
-        summary = summary.copy()
-        summary["fit_configuration"] = _config_slug(fix_logg_mh, use_vi_pc_prior)
-        summary["fix_logg_mh"] = bool(fix_logg_mh)
-        summary["fixed_logg_value"] = float(fixed_logg) if fix_logg_mh else np.nan
-        summary["fixed_MH_value"] = float(fixed_mh) if fix_logg_mh else np.nan
-        summary["use_vi_pc_prior"] = bool(use_vi_pc_prior)
-        summary["pc_prior_color_set"] = "with_VI" if use_vi_pc_prior else "no_VI"
-        summary["uses_fixed_band_floor"] = bool(use_source_dependent_floor)
-        summary["floor_config_name"] = "default_source_dependent" if floor_config is None else "custom_source_dependent"
-        summary["floor_config_json"] = json.dumps(ACTIVE_FLOOR_CONFIG, sort_keys=True)
-        summary.to_csv(directbase.SUMMARY_OUT, index=False)
-
-    fail_path = directbase.FAIL_OUT
-    runinfo = {
-        "method": "latest pure-photometry SED direct emcee with fixed source-dependent magnitude floors",
-        "out_dir": str(out_dir),
-        "fit_configuration": _config_slug(fix_logg_mh, use_vi_pc_prior),
-        "n_selected": int(len(selected)),
-        "n_success": int(len(summary)),
-        "quality_mode": quality_mode,
-        "fix_logg_mh": bool(fix_logg_mh),
-        "fixed_logg": float(fixed_logg) if fix_logg_mh else None,
-        "fixed_MH": float(fixed_mh) if fix_logg_mh else None,
-        "use_vi_pc_prior": bool(use_vi_pc_prior),
-        "pc_color_defs": _pc_color_defs(use_vi_pc_prior),
-        "sed_bands": SED_BANDS,
-        "uses_pc_prior": True,
-        "uses_distance_prior": True,
-        "uses_fixed_band_floor": bool(use_source_dependent_floor),
-        "floor_config_name": "default_source_dependent" if floor_config is None else "custom_source_dependent",
-        "floor_config": ACTIVE_FLOOR_CONFIG,
-        "floor_formula": "sigma_eff^2 = sigma_cat^2 + sigma_floor^2",
-        "nwalkers_requested": int(nwalkers),
-        "nsteps": int(nsteps),
-        "burnin": int(burnin),
-        "thin": int(thin),
-        "random_seed": int(random_seed),
-        "n_workers": int(n_workers),
-        "save_samples": str(save_samples),
-        "make_corner": bool(make_corner),
-        "make_plots": bool(make_plots),
-        "progress": bool(progress),
-        "resume_argument": bool(resume),
-    }
-    _write_standard_outputs(out_dir, selected, summary, runinfo, fail_path)
-    return selected, summary, samples
-
-
-print("Loaded latest MW pure-photometry SED fitter with fixed source-dependent floors.")
-print(
-    "Call: selected, summary, samples = "
-    "run_mw_sed_latest_pc_source_dependent_floor_distanceprior_emcee_direct(...)"
-)
